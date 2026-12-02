@@ -8,6 +8,7 @@ Generates atmospheric, high-retention cinematic narratives matching top viral re
 - Distinct Unreal Engine 5 / 3D cinema-grade visual prompts with explicit optics & physical kinematics.
 - Sound effects (impact_boom, whoosh, dramatic-pulse, riser) synchronized to scene transitions.
 """
+from story_pipeline.structured_log import log_print, log_recoverable_error
 
 import json
 import os
@@ -120,7 +121,7 @@ Output JSON ONLY:
             for candidate_model in models_to_try:
                 for attempt in range(1, 3):
                     try:
-                        print(f"⏳ [Script Engine] Querying Gemini ({candidate_model}, attempt {attempt}/2, timeout 20s)...")
+                        log_print(f"⏳ [Script Engine] Querying Gemini ({candidate_model}, attempt {attempt}/2, timeout 20s)...")
                         res = call_with_timeout(
                             client.models.generate_content,
                             kwargs=dict(
@@ -139,15 +140,15 @@ Output JSON ONLY:
                                     active_model = candidate_model
                                     break
                                 else:
-                                    print(f"⚠️ [Script Engine] {candidate_model} generated {wc} words (expected 80-145). Retrying...")
+                                    log_print(f"⚠️ [Script Engine] {candidate_model} generated {wc} words (expected 80-145). Retrying...")
                                     res = None
                             else:
-                                print(f"⚠️ [Script Engine] {candidate_model} generated {len(scenes_check)} scenes (expected 5-8). Retrying...")
+                                log_print(f"⚠️ [Script Engine] {candidate_model} generated {len(scenes_check)} scenes (expected 5-8). Retrying...")
                                 res = None
                     except concurrent.futures.TimeoutError:
-                        print(f"⏱️ [Script Engine] {candidate_model} timed out. Retrying...")
+                        log_print(f"⏱️ [Script Engine] {candidate_model} timed out. Retrying...")
                     except Exception as m_err:
-                        print(f"⚠️ Model {candidate_model} script note: {m_err}")
+                        log_print(f"⚠️ Model {candidate_model} script note: {m_err}")
                         s_err = str(m_err).lower()
                         if any(k in s_err for k in ["resource_exhausted", "429", "404", "not_found"]):
                             break
@@ -164,26 +165,26 @@ Output JSON ONLY:
                     if not data.get("top_hook_banner"):
                         data["top_hook_banner"] = banner
                     word_count = sum(len(s.get('narration', '').split()) for s in scenes)
-                    print(f"📝 [Stage 2: Script Engine] Gemini AI ({active_model}) synthesized {len(scenes)} cinematic scenes for '{topic}' ({word_count} words)")
+                    log_print(f"📝 [Stage 2: Script Engine] Gemini AI ({active_model}) synthesized {len(scenes)} cinematic scenes for '{topic}' ({word_count} words)")
                     try:
                         from story_pipeline.telegram_notifier import RUN_TRACKER
                         RUN_TRACKER.set_model_used("Script", f"Gemini ({active_model})")
-                    except Exception:
-                        pass
+                    except Exception as _exc:
+                        log_recoverable_error("story_pipeline/viral_script_engine.py:171", _exc)
                     return ensure_video_prompts_and_motion(data)
         except Exception as e:
-            print(f"Notice: Gemini script generation note ({e})")
+            log_print(f"Notice: Gemini script generation note ({e})")
             try:
                 from story_pipeline.telegram_notifier import RUN_TRACKER
                 RUN_TRACKER.record_model_failure("Gemini (Script)", f"Offline/error: {str(e)[:50]}")
-            except Exception:
-                pass
+            except Exception as _exc:
+                log_recoverable_error("story_pipeline/viral_script_engine.py:179", _exc)
 
     # Secondary Fallback: Groq Cloud
     groq_api_key = os.getenv("GROQ_API_KEY")
     if groq_api_key and groq_api_key.strip():
         try:
-            print("⏳ [Script Engine] Querying Groq Cloud API (llama-3.3-70b-versatile, timeout 25s)...")
+            log_print("⏳ [Script Engine] Querying Groq Cloud API (llama-3.3-70b-versatile, timeout 25s)...")
             import urllib.request
             groq_url = "https://api.groq.com/openai/v1/chat/completions"
             groq_payload = json.dumps({
@@ -215,22 +216,22 @@ Output JSON ONLY:
                         if not g_data.get("top_hook_banner"):
                             g_data["top_hook_banner"] = banner
                         w_count = sum(len(s.get('narration', '').split()) for s in scenes)
-                        print(f"📝 [Stage 2: Script Engine] Groq AI synthesized {len(scenes)} cinematic scenes for '{topic}' ({w_count} words)")
+                        log_print(f"📝 [Stage 2: Script Engine] Groq AI synthesized {len(scenes)} cinematic scenes for '{topic}' ({w_count} words)")
                         try:
                             from story_pipeline.telegram_notifier import RUN_TRACKER
                             RUN_TRACKER.set_model_used("Script", "Groq (llama-3.3-70b-versatile)")
-                        except Exception:
-                            pass
+                        except Exception as _exc:
+                            log_recoverable_error("story_pipeline/viral_script_engine.py:222", _exc)
                         return ensure_video_prompts_and_motion(g_data)
         except Exception as e_groq:
-            print(f"Notice: Groq script generation note: {e_groq}")
+            log_print(f"Notice: Groq script generation note: {e_groq}")
 
     # Tertiary Fallback: High-Quality Procedural Cinematic Script
     try:
         from story_pipeline.telegram_notifier import RUN_TRACKER
         RUN_TRACKER.set_model_used("Script", "Procedural Cinematic Engine")
-    except Exception:
-        pass
+    except Exception as _exc:
+        log_recoverable_error("story_pipeline/viral_script_engine.py:232", _exc)
     return ensure_video_prompts_and_motion(generate_procedural_script(topic, hook_premise, style, ep_num, banner=banner))
 
 

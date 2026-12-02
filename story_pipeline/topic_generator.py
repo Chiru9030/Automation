@@ -7,6 +7,7 @@ Generates infinite, self-sustaining story concepts on demand across viral storyt
 - Extreme Survival Thrillers
 Zero manual book uploads required. Runs perpetually in the cloud or locally.
 """
+from story_pipeline.structured_log import log_print, log_recoverable_error
 
 import json
 import os
@@ -276,8 +277,8 @@ def load_topic_history() -> dict:
     if HISTORY_FILE.exists():
         try:
             return json.loads(HISTORY_FILE.read_text(encoding="utf-8"))
-        except Exception:
-            pass
+        except Exception as _exc:
+            log_recoverable_error("story_pipeline/topic_generator.py:279", _exc)
     return {"processed_chapters": [], "episode_count": 0, "generated_topics": []}
 
 
@@ -326,10 +327,10 @@ Return ONLY a valid JSON object matching this schema:
         )
         data = json.loads(resp.text)
         if "scenes" in data and len(data["scenes"]) == 5:
-            print(f"✨ [Gemini AI] Dynamically invented fresh viral story: '{data['title']}'")
+            log_print(f"✨ [Gemini AI] Dynamically invented fresh viral story: '{data['title']}'")
             return data
     except Exception as e:
-        print(f"Notice: Gemini dynamic generation fallback ({e})")
+        log_print(f"Notice: Gemini dynamic generation fallback ({e})")
 
     return None
 

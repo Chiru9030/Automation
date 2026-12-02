@@ -3,6 +3,7 @@ Visual-First Story Slicer & Illustration Extractor.
 Extracts illustrations and chapters from EPUB, PDF, and TXT storybooks,
 generating rich, graphics-driven 60-second video compositions.
 """
+from story_pipeline.structured_log import log_print, log_recoverable_error
 
 import json
 import os
@@ -23,8 +24,8 @@ def load_history() -> dict:
     if HISTORY_FILE.exists():
         try:
             return json.loads(HISTORY_FILE.read_text(encoding="utf-8"))
-        except Exception:
-            pass
+        except Exception as _exc:
+            log_recoverable_error("story_pipeline/story_extractor.py:26", _exc)
     return {"processed_chapters": [], "last_book": None, "episode_count": 0}
 
 
@@ -103,7 +104,7 @@ def read_epub_stories(file_path: Path) -> list[dict]:
                     "image_url": image_rel_path,
                 })
             except Exception as e:
-                print(f"Notice: skipped {ch_name} ({e})")
+                log_print(f"Notice: skipped {ch_name} ({e})")
 
     # Bundle scenes into episodic 60-second video groups (3-4 scenes per episode)
     episodes = []
@@ -128,7 +129,7 @@ def read_pdf_stories(file_path: Path) -> list[dict]:
         pages = [page.extract_text() or "" for page in reader.pages]
         full_text = "\n\n".join(pages)
     except Exception as e:
-        print(f"Error reading PDF: {e}")
+        log_print(f"Error reading PDF: {e}")
         full_text = ""
 
     episodes = []
@@ -154,7 +155,7 @@ def extract_next_story_slice() -> dict | None:
     )
 
     if not books:
-        print(f"No books found in '{BOOKS_DIR}'. Place a .epub or .pdf storybook there.")
+        log_print(f"No books found in '{BOOKS_DIR}'. Place a .epub or .pdf storybook there.")
         return None
 
     history = load_history()
@@ -180,7 +181,7 @@ def extract_next_story_slice() -> dict | None:
                     "episode_number": history.get("episode_count", 0) + 1,
                 }
 
-    print("All episodes from existing books have been processed! Ready for a new book.")
+    log_print("All episodes from existing books have been processed! Ready for a new book.")
     return None
 
 

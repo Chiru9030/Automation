@@ -3,6 +3,7 @@ AI Illustration Generator for Dynamic Storytelling.
 Generates high-resolution 3D Pixar / cinematic vertical artwork for every scene
 using the 100% free public AI engine or Gemini Imagen.
 """
+from story_pipeline.structured_log import log_print, log_recoverable_error
 
 import os
 import urllib.parse
@@ -31,10 +32,10 @@ def generate_scene_image(prompt: str, output_path: Path, style: str = "3D Pixar 
             )
             for generated_image in result.generated_images:
                 output_path.write_bytes(generated_image.image.image_bytes)
-                print(f"🎨 Generated Imagen illustration: {output_path.name}")
+                log_print(f"🎨 Generated Imagen illustration: {output_path.name}")
                 return output_path
         except Exception as e:
-            pass
+            log_recoverable_error("story_pipeline/image_generator.py:36", e)
 
     # 2. Universal Free High-Res Generator (Pollinations Default Free Tier)
     try:
@@ -48,10 +49,10 @@ def generate_scene_image(prompt: str, output_path: Path, style: str = "3D Pixar 
             data = response.read()
             if len(data) > 5000:
                 output_path.write_bytes(data)
-                print(f"🎨 Generated 3D Pixar visual: {output_path.name}")
+                log_print(f"🎨 Generated 3D Pixar visual: {output_path.name}")
                 return output_path
     except Exception as e:
-        print(f"Notice: Image generator note: {e}")
+        log_print(f"Notice: Image generator note: {e}")
 
     # Fallback to copy an existing illustration if network blocks
     fallback_img = PUBLIC_IMAGES_DIR / "file0.jpg"

@@ -9,6 +9,7 @@ Supports state-of-the-art frontier & open-source video generation models:
 6. Pollinations Video - Generative Video Endpoint
 7. Local Hardware 5-Beat Parallax Motion Synthesis - Resilient Full-Bleed 1080x1920 Cinematic Parallax
 """
+from story_pipeline.structured_log import log_print, log_recoverable_error
 
 import os
 import json
@@ -114,7 +115,7 @@ def normalize_and_lock_video(temp_file: Path, target_path: Path) -> bool:
         temp_file.unlink(missing_ok=True)
         return target_path.exists() and target_path.stat().st_size > 50_000
     except Exception as e:
-        print(f"Notice: Video normalization note ({e})")
+        log_print(f"Notice: Video normalization note ({e})")
         return False
 
 
@@ -136,7 +137,7 @@ def generate_ai_video_veo(prompt: str, image_path: Path, output_video_path: Path
     strong_prompt = build_strong_ai_video_prompt(prompt, camera_motion=camera_motion, visual_style="Cinematic 35mm")
 
     try:
-        print(f"🌟 [Cloud AI Video] Testing Tier 1A: Google Veo 2 ('{prompt[:40]}...')...")
+        log_print(f"🌟 [Cloud AI Video] Testing Tier 1A: Google Veo 2 ('{prompt[:40]}...')...")
         url = f"https://generativelanguage.googleapis.com/v1beta/models/veo-2.0-generate-001:predictVideo?key={api_key}"
         headers = {"Content-Type": "application/json"}
         payload = json.dumps({
@@ -159,15 +160,15 @@ def generate_ai_video_veo(prompt: str, image_path: Path, output_video_path: Path
                 with urllib.request.urlopen(req_dl, timeout=35) as resp:
                     temp_cloud.write_bytes(resp.read())
                 if normalize_and_lock_video(temp_cloud, output_video_path):
-                    print("✅ [Google Veo 2] Successfully generated & normalized 9:16 clip!")
+                    log_print("✅ [Google Veo 2] Successfully generated & normalized 9:16 clip!")
                     return True
     except Exception as e_veo:
         s_veo = str(e_veo).lower()
         if any(k in s_veo for k in ["404", "not found", "403", "401", "permission", "unsupported"]):
             VEO_VIDEO_ENABLED = False
-            print(f"Notice: Google Veo 2 endpoint unavailable ({e_veo}), advancing...")
+            log_print(f"Notice: Google Veo 2 endpoint unavailable ({e_veo}), advancing...")
         else:
-            print(f"Notice: Google Veo 2 note ({e_veo})...")
+            log_print(f"Notice: Google Veo 2 note ({e_veo})...")
     return False
 
 
@@ -189,7 +190,7 @@ def generate_ai_video_kling(prompt: str, image_path: Path, output_video_path: Pa
     strong_prompt = build_strong_ai_video_prompt(prompt, camera_motion=camera_motion, visual_style="Hyper-Realistic Cinema")
 
     try:
-        print(f"🌟 [Cloud AI Video] Testing Tier 1B: Kling AI ('{prompt[:40]}...')...")
+        log_print(f"🌟 [Cloud AI Video] Testing Tier 1B: Kling AI ('{prompt[:40]}...')...")
         submit_url = "https://queue.fal.run/fal-ai/kling-video/v1.6/standard/text-to-video"
         headers = {
             "Authorization": f"Key {fal_key}",
@@ -231,15 +232,15 @@ def generate_ai_video_kling(prompt: str, image_path: Path, output_video_path: Pa
                 with urllib.request.urlopen(req_dl, timeout=35) as resp:
                     temp_cloud.write_bytes(resp.read())
                 if normalize_and_lock_video(temp_cloud, output_video_path):
-                    print("✅ [Kling AI] Successfully generated & normalized 9:16 clip!")
+                    log_print("✅ [Kling AI] Successfully generated & normalized 9:16 clip!")
                     return True
     except Exception as e_kling:
         s_kling = str(e_kling).lower()
         if any(k in s_kling for k in ["401", "402", "unauthorized", "payment", "balance"]):
             KLING_VIDEO_ENABLED = False
-            print(f"Notice: Kling billing/auth note ({e_kling}), advancing...")
+            log_print(f"Notice: Kling billing/auth note ({e_kling}), advancing...")
         else:
-            print(f"Notice: Kling AI note ({e_kling})...")
+            log_print(f"Notice: Kling AI note ({e_kling})...")
     return False
 
 
@@ -261,7 +262,7 @@ def generate_ai_video_seedance(prompt: str, image_path: Path, output_video_path:
     strong_prompt = build_strong_ai_video_prompt(prompt, camera_motion=camera_motion, visual_style="3D Pixar")
 
     try:
-        print(f"🌟 [Cloud AI Video] Testing Tier 1C: ByteDance Seedance ('{prompt[:40]}...')...")
+        log_print(f"🌟 [Cloud AI Video] Testing Tier 1C: ByteDance Seedance ('{prompt[:40]}...')...")
         url = "https://ark.cn-beijing.volces.com/api/v3/contents/generations/video"
         headers = {
             "Authorization": f"Bearer {bytedance_key}",
@@ -286,15 +287,15 @@ def generate_ai_video_seedance(prompt: str, image_path: Path, output_video_path:
             with urllib.request.urlopen(req_dl, timeout=30) as resp:
                 temp_cloud.write_bytes(resp.read())
             if normalize_and_lock_video(temp_cloud, output_video_path):
-                print("✅ [ByteDance Seedance] Successfully generated & normalized 9:16 clip!")
+                log_print("✅ [ByteDance Seedance] Successfully generated & normalized 9:16 clip!")
                 return True
     except Exception as e_seed:
         s_seed = str(e_seed).lower()
         if any(k in s_seed for k in ["401", "402", "404", "unauthorized"]):
             SEEDANCE_VIDEO_ENABLED = False
-            print(f"Notice: Seedance API unavailable ({e_seed}), advancing...")
+            log_print(f"Notice: Seedance API unavailable ({e_seed}), advancing...")
         else:
-            print(f"Notice: ByteDance Seedance note ({e_seed})...")
+            log_print(f"Notice: ByteDance Seedance note ({e_seed})...")
     return False
 
 
@@ -355,20 +356,20 @@ def generate_ai_video_replicate(prompt: str, image_path: Path, output_video_path
             s = str(err).lower()
             if any(k in s for k in ["402", "credit", "billing", "payment method", "throttled", "rate limit", "unauthenticated", "401"]):
                 REPLICATE_VIDEO_ENABLED = False
-                print(f"ℹ️ [Cloud AI Video] Replicate billing/credit limit reached. Disabling Replicate for this run.")
+                log_print(f"ℹ️ [Cloud AI Video] Replicate billing/credit limit reached. Disabling Replicate for this run.")
                 return True
             return False
 
         try:
             import replicate
             client = replicate.Client(api_token=api_token)
-            print(f"🌐 [Cloud AI Video] Initiating Open-Source Video Cascade for: '{prompt[:45]}...'")
+            log_print(f"🌐 [Cloud AI Video] Initiating Open-Source Video Cascade for: '{prompt[:45]}...'")
 
             output = None
 
             # 1. Wan 2.1 (Alibaba Open-Source Text-to-Video)
             try:
-                print("   • Testing Model 1: Wan 2.1 (720p 9:16)...")
+                log_print("   • Testing Model 1: Wan 2.1 (720p 9:16)...")
                 output = call_with_timeout(
                     client.run,
                     args=("wavespeedai/wan-2.1-t2v-720p",),
@@ -385,12 +386,12 @@ def generate_ai_video_replicate(prompt: str, image_path: Path, output_video_path
                 if _check_replicate_billing(e_wan):
                     output = None
                 else:
-                    print(f"Notice: Wan 2.1 ({e_wan}), advancing to CogVideoX-5B...")
+                    log_print(f"Notice: Wan 2.1 ({e_wan}), advancing to CogVideoX-5B...")
 
             # 2. CogVideoX-5B (THUDM Leading Open-Source)
             if not output and REPLICATE_VIDEO_ENABLED:
                 try:
-                    print("   • Testing Model 2: CogVideoX-5B...")
+                    log_print("   • Testing Model 2: CogVideoX-5B...")
                     output = call_with_timeout(
                         client.run,
                         args=("thudm/cogvideox-5b",),
@@ -406,12 +407,12 @@ def generate_ai_video_replicate(prompt: str, image_path: Path, output_video_path
                     if _check_replicate_billing(e_cog):
                         output = None
                     else:
-                        print(f"Notice: CogVideoX-5B ({e_cog}), advancing to AnimateDiff-Lightning...")
+                        log_print(f"Notice: CogVideoX-5B ({e_cog}), advancing to AnimateDiff-Lightning...")
 
             # 3. AnimateDiff-Lightning (ByteDance High-Speed Distilled)
             if not output and REPLICATE_VIDEO_ENABLED:
                 try:
-                    print("   • Testing Model 3: AnimateDiff-Lightning...")
+                    log_print("   • Testing Model 3: AnimateDiff-Lightning...")
                     output = call_with_timeout(
                         client.run,
                         args=("bytedance/animatediff-lightning-4step",),
@@ -426,7 +427,7 @@ def generate_ai_video_replicate(prompt: str, image_path: Path, output_video_path
                     if _check_replicate_billing(e_anim):
                         output = None
                     else:
-                        print(f"Notice: AnimateDiff-Lightning ({e_anim})...")
+                        log_print(f"Notice: AnimateDiff-Lightning ({e_anim})...")
 
             # Process output stream / URL if successful
             if output:
@@ -437,7 +438,7 @@ def generate_ai_video_replicate(prompt: str, image_path: Path, output_video_path
                     temp_cloud.write_bytes(output.read())
                 else:
                     video_url = str(output.url) if hasattr(output, "url") else str(output)
-                    print(f"📥 Downloading generated AI video from cloud: {video_url[:60]}...")
+                    log_print(f"📥 Downloading generated AI video from cloud: {video_url[:60]}...")
                     req_dl = urllib.request.Request(video_url, headers={"User-Agent": "Mozilla/5.0"})
                     with urllib.request.urlopen(req_dl, timeout=60) as resp:
                         temp_cloud.write_bytes(resp.read())
@@ -454,15 +455,15 @@ def generate_ai_video_replicate(prompt: str, image_path: Path, output_video_path
                     subprocess.run(cmd_norm, check=True, capture_output=True)
                     temp_cloud.unlink(missing_ok=True)
                     if output_video_path.exists() and output_video_path.stat().st_size > 50_000:
-                        print("✅ [Cloud AI Video] Successfully generated & normalized via Replicate!")
+                        log_print("✅ [Cloud AI Video] Successfully generated & normalized via Replicate!")
                         return True
         except Exception as e_rep:
             err_rep_s = str(e_rep).lower()
             if "402" in err_rep_s or "credit" in err_rep_s or "billing" in err_rep_s:
                 REPLICATE_VIDEO_ENABLED = False
-                print("ℹ️ [Cloud AI Video] Replicate credit depleted (402). Disabling cloud video for this run.")
+                log_print("ℹ️ [Cloud AI Video] Replicate credit depleted (402). Disabling cloud video for this run.")
             else:
-                print(f"Notice: Replicate open-source suite note ({e_rep})")
+                log_print(f"Notice: Replicate open-source suite note ({e_rep})")
 
     # -------------------------------------------------------------
     # Try Model 4: Pollinations Video (Free Open-Source Generative Video)
@@ -471,7 +472,7 @@ def generate_ai_video_replicate(prompt: str, image_path: Path, output_video_path
         try:
             encoded_prompt = urllib.parse.quote(strong_prompt[:250])
             poll_url = f"https://image.pollinations.ai/prompt/{encoded_prompt}?model=flux&video=true&width=1080&height=1920&nologo=true"
-            print(f"🌐 [Pollinations Video] Attempting open generative video...")
+            log_print(f"🌐 [Pollinations Video] Attempting open generative video...")
             req_poll = urllib.request.Request(poll_url, headers={"User-Agent": "Mozilla/5.0"})
             with urllib.request.urlopen(req_poll, timeout=25) as resp:
                 content_type = resp.headers.get("Content-Type", "")
@@ -489,15 +490,15 @@ def generate_ai_video_replicate(prompt: str, image_path: Path, output_video_path
                         subprocess.run(cmd_norm, check=True, capture_output=True)
                         temp_cloud.unlink(missing_ok=True)
                         if output_video_path.exists() and output_video_path.stat().st_size > 50_000:
-                            print("✅ [Pollinations Video] Successfully generated & normalized!")
+                            log_print("✅ [Pollinations Video] Successfully generated & normalized!")
                             return True
         except Exception as e_poll:
             s_poll = str(e_poll).lower()
             if any(k in s_poll for k in ["402", "payment", "forbidden", "403"]):
                 POLLINATIONS_VIDEO_ENABLED = False
-                print("ℹ️ [Pollinations Video] Pollinations payment required (402). Disabling for remainder of run.")
+                log_print("ℹ️ [Pollinations Video] Pollinations payment required (402). Disabling for remainder of run.")
             else:
-                print(f"Notice: Pollinations video note ({e_poll})")
+                log_print(f"Notice: Pollinations video note ({e_poll})")
 
     # Send one throttled warning if falling back to local hardware 3D motion
     if not HAS_WARNED_CLOUD_FALLBACK:
@@ -505,8 +506,8 @@ def generate_ai_video_replicate(prompt: str, image_path: Path, output_video_path
         try:
             from story_pipeline.telegram_notifier import notify_fallback
             notify_fallback("Cloud AI Video Generator", "Cloud open-source video models offline or unauthenticated. Continuing seamlessly with local hardware 3D motion synthesis.")
-        except Exception:
-            pass
+        except Exception as _exc:
+            log_recoverable_error("story_pipeline/ai_video_generator.py:508", _exc)
 
     return False
 
@@ -533,7 +534,7 @@ def generate_scene_video_clip(scene: dict, output_video_path: Path, beat_number:
     # Try Frontier Cloud Video Cascade (Veo 2 -> Kling -> Seedance -> Wan 2.1 -> CogVideoX -> AnimateDiff -> Pollinations)
     cloud_success = generate_frontier_ai_video(prompt, img_path, output_video_path, camera_motion=motion)
     if cloud_success:
-        print(f"🎬 Successfully retrieved Cloud AI Video: {output_video_path.name}")
+        log_print(f"🎬 Successfully retrieved Cloud AI Video: {output_video_path.name}")
         return output_video_path
 
     # High-Energy Multi-Framing Narrative Cuts (Cuts every 2.5-3.5s per scene to maximize retention)

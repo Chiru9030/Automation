@@ -6,6 +6,7 @@ Activated immediately whenever any pipeline stage or audit gate fails:
 3. Executes automated diagnostic triage and updates dynamic pipeline calibration parameters (pipeline_calibration.json).
 4. Dispatches real-time training alerts to Telegram on mobile.
 """
+from story_pipeline.structured_log import log_print, log_recoverable_error
 
 import datetime
 import json
@@ -23,8 +24,8 @@ def load_calibration() -> dict:
     if CALIBRATION_FILE.exists():
         try:
             return json.loads(CALIBRATION_FILE.read_text(encoding="utf-8"))
-        except Exception:
-            pass
+        except Exception as _exc:
+            log_recoverable_error("story_pipeline/training_pipeline.py:26", _exc)
     return {
         "max_script_words": 135,
         "min_script_words": 105,
@@ -108,11 +109,11 @@ def trigger_failure_training(stage_name: str, error: Exception, payload: dict | 
         TRAINING_FAILURES_FILE.parent.mkdir(parents=True, exist_ok=True)
         with open(TRAINING_FAILURES_FILE, "a", encoding="utf-8") as f:
             f.write(json.dumps(training_entry) + "\n")
-        print(f"📊 [Training Pipeline] Incident logged to dataset: {TRAINING_FAILURES_FILE.name}")
-        print(f"🔬 [Diagnostic Triage] Root cause: {diagnosis}")
-        print(f"⚙️ [Pipeline Calibration] Applied remedy: {remedy}")
+        log_print(f"📊 [Training Pipeline] Incident logged to dataset: {TRAINING_FAILURES_FILE.name}")
+        log_print(f"🔬 [Diagnostic Triage] Root cause: {diagnosis}")
+        log_print(f"⚙️ [Pipeline Calibration] Applied remedy: {remedy}")
     except Exception as log_err:
-        print(f"⚠️ Failed to write training incident: {log_err}")
+        log_print(f"⚠️ Failed to write training incident: {log_err}")
 
     # 2. Telegram Alert Dispatch
     try:
@@ -126,6 +127,6 @@ def trigger_failure_training(stage_name: str, error: Exception, payload: dict | 
         )
         notify_error(stage_name=f"Training Pipeline [{stage_name}]", error_msg=alert_msg, exc=error)
     except Exception as tele_err:
-        print(f"⚠️ Telegram alert dispatch error: {tele_err}")
+        log_print(f"⚠️ Telegram alert dispatch error: {tele_err}")
 
-    print("🛑 [Strict Auditor] Execution halted. Process will NOT proceed to next stage.\n")
+    log_print("🛑 [Strict Auditor] Execution halted. Process will NOT proceed to next stage.\n")

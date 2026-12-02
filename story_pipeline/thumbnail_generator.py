@@ -5,6 +5,7 @@ Generates 3 distinct viral thumbnail variants optimized for YouTube's native 'Te
 - Variant B (High-Tension Callout): Opening frame, neon yellow border, shocking badge
 - Variant C (Cinematic Focus): Climax revelation frame, cinematic vignette, bold center copy
 """
+from story_pipeline.structured_log import log_print, log_recoverable_error
 
 import subprocess
 from pathlib import Path
@@ -60,7 +61,8 @@ def get_impact_font(size: int):
     for path in candidates:
         try:
             return ImageFont.truetype(path, size)
-        except Exception:
+        except Exception as _exc:
+            log_recoverable_error("story_pipeline/thumbnail_generator.py:63", _exc)
             continue
     return ImageFont.load_default()
 
@@ -313,5 +315,5 @@ def generate_abc_thumbnail_suite(
     still_c.unlink(missing_ok=True)
     results["variant_c"] = path_c
 
-    print(f"🌟 High-CTR A/B/C Anton 110px Thumbnail Suite generated: {path_a.name}, {path_b.name}, {path_c.name}")
+    log_print(f"🌟 High-CTR A/B/C Anton 110px Thumbnail Suite generated: {path_a.name}, {path_b.name}, {path_c.name}")
     return results

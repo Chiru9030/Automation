@@ -3,6 +3,7 @@ Stage 4 & 5: Neural Audio & Exact Frame Synchronization Engine.
 Synthesizes cinema-grade multi-character voiceovers with boundary="WordBoundary".
 Extracts exact millisecond neural word timings and locks total duration strictly to 58.0s (1740 frames @ 30fps).
 """
+from story_pipeline.structured_log import log_print
 
 import asyncio
 import subprocess
@@ -124,7 +125,7 @@ async def synthesize_beat_audios(beats: list[dict], episode_num: int = 1) -> lis
                         "end_frame": max(1, int(round(end_sec * fps))),
                     })
         except Exception as e_tts:
-            print(f"⚠️ TTS notice on {cfg['voice']} ({e_tts}), retrying with default neural voice...")
+            log_print(f"⚠️ TTS notice on {cfg['voice']} ({e_tts}), retrying with default neural voice...")
             comm = edge_tts.Communicate(
                 narration,
                 voice="en-US-GuyNeural",
@@ -190,7 +191,7 @@ async def synthesize_beat_audios(beats: list[dict], episode_num: int = 1) -> lis
         beat["words"] = raw_words
 
         total_frames += dur_frames
-        print(f"🎙️ [Stage 4/5: Audio Engine] Beat #{b_num} [{speaker_name}]: {dur_sec:.2f}s ({dur_frames}f, {len(raw_words)} words) -> {audio_filename}")
+        log_print(f"🎙️ [Stage 4/5: Audio Engine] Beat #{b_num} [{speaker_name}]: {dur_sec:.2f}s ({dur_frames}f, {len(raw_words)} words) -> {audio_filename}")
 
     # High-retention natural timeline: No artificial padding to 58s!
     # Max hard ceiling is 58.0s (1740 frames). Optimal viral window is 28-40s.
@@ -201,10 +202,10 @@ async def synthesize_beat_audios(beats: list[dict], episode_num: int = 1) -> lis
             b["duration_in_frames"] = max(45, int(round(b["duration_in_frames"] * scale)))
         now_total = sum(b["duration_in_frames"] for b in beats)
         beats[-1]["duration_in_frames"] += (max_hard_ceiling - now_total)
-        print(f"⏱️ Clamped total duration to 58.0s hard ceiling ({sum(b['duration_in_frames'] for b in beats)} frames).")
+        log_print(f"⏱️ Clamped total duration to 58.0s hard ceiling ({sum(b['duration_in_frames'] for b in beats)} frames).")
     else:
         actual_sec = total_frames / fps
-        print(f"⚡ [Pacing Engine] Optimized high-retention video duration: {actual_sec:.2f}s ({total_frames} frames).")
+        log_print(f"⚡ [Pacing Engine] Optimized high-retention video duration: {actual_sec:.2f}s ({total_frames} frames).")
 
     return beats
 

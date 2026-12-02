@@ -6,6 +6,7 @@ Generates unique, high-retention viral concepts:
 - Shocking historical & prehistoric discoveries
 Ensures 100% uniqueness by tracking history and avoiding duplicates.
 """
+from story_pipeline.structured_log import log_print, log_recoverable_error
 
 import json
 import os
@@ -233,8 +234,8 @@ def load_history() -> dict:
             if "used_topics" not in data and "generated_topics" in data:
                 data["used_topics"] = list(data["generated_topics"])
             return data
-        except Exception:
-            pass
+        except Exception as _exc:
+            log_recoverable_error("story_pipeline/viral_topic_engine.py:236", _exc)
     return {"episode_count": 0, "used_topics": []}
 
 
@@ -262,7 +263,7 @@ def generate_unique_viral_topic() -> dict:
         if t_name not in used_topics and not any(t_name.lower() in str(u).lower() for u in used_topics):
             data = dict(item)
             data["episode"] = ep_count
-            print(f"💡 [Stage 1: Topic Engine] Selected Curated Priority Topic #{ep_count}: '{data['topic']}'")
+            log_print(f"💡 [Stage 1: Topic Engine] Selected Curated Priority Topic #{ep_count}: '{data['topic']}'")
             return data
 
     api_key = os.getenv("GEMINI_API_KEY")
@@ -290,7 +291,7 @@ Return JSON format ONLY:
             for candidate_model in models_to_try:
                 for attempt in range(1, 3):
                     try:
-                        print(f"⏳ [Topic Engine] Querying Gemini ({candidate_model}, attempt {attempt}/2, timeout 15s)...")
+                        log_print(f"⏳ [Topic Engine] Querying Gemini ({candidate_model}, attempt {attempt}/2, timeout 15s)...")
                         res = call_with_timeout(
                             client.models.generate_content,
                             kwargs=dict(
@@ -304,11 +305,11 @@ Return JSON format ONLY:
                             active_model = candidate_model
                             break
                     except concurrent.futures.TimeoutError:
-                        print(f"⏱️ [Topic Engine] {candidate_model} timed out after 25s. Retrying...")
+                        log_print(f"⏱️ [Topic Engine] {candidate_model} timed out after 25s. Retrying...")
                     except Exception as m_err:
-                        print(f"⚠️ Model {candidate_model} note: {m_err}")
+                        log_print(f"⚠️ Model {candidate_model} note: {m_err}")
                         if "RESOURCE_EXHAUSTED" in str(m_err) or "429" in str(m_err):
-                            print("⚠️ Free Tier daily quota reached on Gemini API. Checking Groq Cloud fallback...")
+                            log_print("⚠️ Free Tier daily quota reached on Gemini API. Checking Groq Cloud fallback...")
                             break
                         time.sleep(2.0 * attempt)
                 if res and res.text:
@@ -324,26 +325,26 @@ Return JSON format ONLY:
                     history["used_topics"] = list(used_topics)
                     history["episode_count"] = ep_count
                     save_history(history)
-                    print(f"💡 [Stage 1: Topic Engine] Gemini AI ({active_model}) generated Topic #{ep_count}: '{data['topic']}'")
+                    log_print(f"💡 [Stage 1: Topic Engine] Gemini AI ({active_model}) generated Topic #{ep_count}: '{data['topic']}'")
                     try:
                         from story_pipeline.telegram_notifier import RUN_TRACKER
                         RUN_TRACKER.set_model_used("Topic", f"Gemini ({active_model})")
-                    except Exception:
-                        pass
+                    except Exception as _exc:
+                        log_recoverable_error("story_pipeline/viral_topic_engine.py:331", _exc)
                     return data
         except Exception as e:
-            print(f"Notice: Gemini topic generation note: {e}")
+            log_print(f"Notice: Gemini topic generation note: {e}")
             try:
                 from story_pipeline.telegram_notifier import RUN_TRACKER
                 RUN_TRACKER.record_model_failure("Gemini (Topic)", f"Offline/timeout: {str(e)[:50]}")
-            except Exception:
-                pass
+            except Exception as _exc:
+                log_recoverable_error("story_pipeline/viral_topic_engine.py:339", _exc)
 
     # Secondary Cloud LLM Fallback: Groq Cloud (llama-3.3-70b-versatile, 14,400 req/day free)
     groq_api_key = os.getenv("GROQ_API_KEY")
     if groq_api_key and groq_api_key.strip():
         try:
-            print("⏳ [Topic Engine] Querying Groq Cloud API (llama-3.3-70b-versatile, timeout 20s)...")
+            log_print("⏳ [Topic Engine] Querying Groq Cloud API (llama-3.3-70b-versatile, timeout 20s)...")
             import urllib.request
             groq_prompt = f"""Generate ONE unique, viral, mind-blowing YouTube Shorts topic.
 Examples: 'What happens if you never stop peeing forever?', 'What if aliens land tomorrow?', 'T-Rex actually purred like birds'.
@@ -387,27 +388,27 @@ Return JSON format ONLY:
                         history["used_topics"] = list(used_topics)
                         history["episode_count"] = ep_count
                         save_history(history)
-                        print(f"💡 [Stage 1: Topic Engine] Groq AI (llama-3.3-70b-versatile) generated Topic #{ep_count}: '{g_data['topic']}'")
+                        log_print(f"💡 [Stage 1: Topic Engine] Groq AI (llama-3.3-70b-versatile) generated Topic #{ep_count}: '{g_data['topic']}'")
                         try:
                             from story_pipeline.telegram_notifier import RUN_TRACKER
                             RUN_TRACKER.set_model_used("Topic", "Groq (llama-3.3-70b-versatile)")
-                        except Exception:
-                            pass
+                        except Exception as _exc:
+                            log_recoverable_error("story_pipeline/viral_topic_engine.py:394", _exc)
                         return g_data
         except Exception as e_groq:
-            print(f"Notice: Groq topic generation note: {e_groq}")
+            log_print(f"Notice: Groq topic generation note: {e_groq}")
             try:
                 from story_pipeline.telegram_notifier import RUN_TRACKER
                 RUN_TRACKER.record_model_failure("Groq (Topic)", f"Error: {str(e_groq)[:50]}")
-            except Exception:
-                pass
+            except Exception as _exc:
+                log_recoverable_error("story_pipeline/viral_topic_engine.py:402", _exc)
 
     # Tertiary Fallback: Curated High-CTR Viral Pool
     try:
         from story_pipeline.telegram_notifier import RUN_TRACKER
         RUN_TRACKER.set_model_used("Topic", "Curated Viral Pool")
-    except Exception:
-        pass
+    except Exception as _exc:
+        log_recoverable_error("story_pipeline/viral_topic_engine.py:409", _exc)
     available = [t for t in VIRAL_TOPIC_POOL if t["topic"] not in used_topics]
     if not available:
         # Reset if exhausted
@@ -423,10 +424,10 @@ Return JSON format ONLY:
     history["episode_count"] = ep_count
     save_history(history)
 
-    print(f"💡 [Stage 1: Topic Engine] Selected Unique Topic #{ep_count}: '{chosen['topic']}'")
+    log_print(f"💡 [Stage 1: Topic Engine] Selected Unique Topic #{ep_count}: '{chosen['topic']}'")
     return chosen
 
 
 if __name__ == "__main__":
     t = generate_unique_viral_topic()
-    print(json.dumps(t, indent=2))
+    log_print(json.dumps(t, indent=2))
