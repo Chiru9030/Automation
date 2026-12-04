@@ -18,7 +18,6 @@ Key Innovations (v2.1 Upgrade):
 - Triple-Format Syndication: 9:16 Shorts + 16:9 Master Documentaries + 5-Slide Carousels + A/B/C Thumbnails
 =================================================================================
 """
-from story_pipeline.structured_log import log_print, log_recoverable_error
 
 import os
 import sys
@@ -210,8 +209,8 @@ Rules: Total 78-90 spoken words (28-35 seconds). Beat 1 starts with a 2-second h
                 res = json.loads(response.read().decode())
                 txt = res["candidates"][0]["content"]["parts"][0]["text"]
                 return json.loads(txt)
-        except Exception as _exc:
-            log_recoverable_error("story_pipeline_master_all_in_one.py:212", _exc)
+        except Exception:
+            pass
 
     # Pick from curated vault with format variety
     script = OFFLINE_VAULT_18[ep_num % len(OFFLINE_VAULT_18)]
@@ -234,7 +233,7 @@ def audit_scientific_factuality(script_data: dict):
     for s in speeds:
         if s > 300000:
             raise ValueError(f"Fact-Check: Speed {s} km/s exceeds speed of light.")
-    log_print("🛡️ [Gate 6: Grounded Factuality Passed] All physical bounds and scientific claims verified.")
+    print("🛡️ [Gate 6: Grounded Factuality Passed] All physical bounds and scientific claims verified.")
 
 # -------------------------------------------------------------------------------
 # 4. MULTI-TIER VISUAL ENGINE & MOTION GENERATOR (SDXL / FLUX / PEXELS / KEN BURNS)
@@ -255,8 +254,8 @@ def fetch_pexels_stock_clip(query: str, target_mp4: Path) -> bool:
                 f_link = vids[0]["video_files"][0]["link"]
                 urllib.request.urlretrieve(f_link, str(target_mp4))
                 return target_mp4.exists() and target_mp4.stat().st_size > 50_000
-    except Exception as _exc:
-        log_recoverable_error("story_pipeline_master_all_in_one.py:257", _exc)
+    except Exception:
+        pass
     return False
 
 def generate_cinematic_motion_clip(img_path: Path, dur_sec: float, out_clip: Path, motion="dolly"):
@@ -370,7 +369,7 @@ def audit_audio_sync(beats: list):
         raise ValueError(f"Gate 3 Failure: Duration {total_dur:.2f}s exceeds 58.5s!")
     if total_dur < 20.0:
         raise ValueError(f"Gate 3 Failure: Duration {total_dur:.2f}s too short (<20s).")
-    log_print(f"🛡️ [Gate 3: Audio Sync Passed] High-retention duration: {total_dur:.2f}s (Sweet spot: 28-38s).")
+    print(f"🛡️ [Gate 3: Audio Sync Passed] High-retention duration: {total_dur:.2f}s (Sweet spot: 28-38s).")
 
 # -------------------------------------------------------------------------------
 # 6. ALEX HORMOZI SUBTITLES, DYNAMIC HUD & PROGRESS BAR (STAGE 5 & 6)
@@ -468,7 +467,7 @@ def compile_kinetic_ass(beats: list, output_path: Path, category: str = "Science
         ass_lines.append(f"Dialogue: 2,{fmt_time(s_st)},{fmt_time(s_et)},ProgressBar,,0,0,0,,{vec_cmd}")
 
     output_path.write_text("\n".join(ass_lines), encoding="utf-8")
-    log_print(f"🛡️ [Gate 4: Subtitles Compiled] {output_path.name} (2-3 word chunks with active scaling).")
+    print(f"🛡️ [Gate 4: Subtitles Compiled] {output_path.name} (2-3 word chunks with active scaling).")
 
 # -------------------------------------------------------------------------------
 # 7. NATIVE HARDWARE VIDEO RENDER & AUDIO DUCKING (STAGE 7)
@@ -539,7 +538,7 @@ def audit_rendered_video(video_path: Path):
     if dur < 20.0:
         raise ValueError(f"Gate 5 Failure: Video {dur:.2f}s suspiciously short!")
     size_mb = int(meta["format"]["size"]) / 1_000_000.0
-    log_print(f"🛡️ [Gate 5: Zero-Upload Safety Certified] {video_path.name} ({dur:.2f}s, {size_mb:.2f} MB). 100% Ready for Publication.")
+    print(f"🛡️ [Gate 5: Zero-Upload Safety Certified] {video_path.name} ({dur:.2f}s, {size_mb:.2f} MB). 100% Ready for Publication.")
 
 # -------------------------------------------------------------------------------
 # 9. A/B/C THUMBNAIL SUITE & 16:9 MASTER DOCUMENTARY (ITEMS 16 & 18)
@@ -548,8 +547,7 @@ def get_font(size: int):
     for p in ["/System/Library/Fonts/Supplemental/Impact.ttf", "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf"]:
         try:
             return ImageFont.truetype(p, size)
-        except Exception as _exc:
-            log_recoverable_error("story_pipeline_master_all_in_one.py:550", _exc)
+        except Exception:
             continue
     return ImageFont.load_default()
 
@@ -571,7 +569,7 @@ def generate_abc_thumbnails(headline: str, ep_num: int) -> dict:
         out_f = OUTPUT_DIR / f"thumbnail_ep_{ep_num}_variant_{var.lower()}.jpg"
         img.save(out_f, "JPEG", quality=95)
         results[var] = out_f
-    log_print("📸 [Item 18: A/B/C Thumbnails Ready] Created 3 high-impact variants with proper fonts.")
+    print("📸 [Item 18: A/B/C Thumbnails Ready] Created 3 high-impact variants with proper fonts.")
     return results
 
 def compile_16_9_documentary(min_episodes: int = 1) -> Path:
@@ -585,19 +583,19 @@ def compile_16_9_documentary(min_episodes: int = 1) -> Path:
     enc_args = ["-b:v", "6M"] if encoder == "h264_videotoolbox" else ["-preset", "ultrafast", "-crf", "22"]
     cmd = ["ffmpeg", "-y", "-i", str(target_ep), "-filter_complex", filter_str, "-map", "[vout]", "-map", "0:a?", "-c:v", encoder, *enc_args, "-c:a", "aac", str(out_doc)]
     subprocess.run(cmd, check=True, capture_output=True)
-    log_print(f"🎥 [Item 16: 16:9 Longform Documentary Ready] {out_doc.name} (Velvety blurred bokeh wings).")
+    print(f"🎥 [Item 16: 16:9 Longform Documentary Ready] {out_doc.name} (Velvety blurred bokeh wings).")
     return out_doc
 
 # -------------------------------------------------------------------------------
 # 10. MASTER ORCHESTRATION PIPELINE
 # -------------------------------------------------------------------------------
 async def main_pipeline(custom_topic: str = None):
-    log_print("==================================================================")
-    log_print(" 🚀 Autonomous 7-Stage Viral Story Video Pipeline (v2.1 Master)   ")
-    log_print("==================================================================")
+    print("==================================================================")
+    print(" 🚀 Autonomous 7-Stage Viral Story Video Pipeline (v2.1 Master)   ")
+    print("==================================================================")
 
     script_data = generate_viral_script(custom_topic, ep_num=1)
-    log_print(f"💡 [Stage 1 & 2] Target: '{script_data['topic']}' | Format: {script_data.get('format', 'VIRAL')}")
+    print(f"💡 [Stage 1 & 2] Target: '{script_data['topic']}' | Format: {script_data.get('format', 'VIRAL')}")
 
     audit_scientific_factuality(script_data)
 
@@ -622,9 +620,9 @@ async def main_pipeline(custom_topic: str = None):
     generate_abc_thumbnails(script_data["hook_headline"], ep_num=1)
     compile_16_9_documentary(min_episodes=1)
 
-    log_print("\n==================================================================")
-    log_print(" 🎉 PIPELINE v2.1 100% COMPLETE & VERIFIED ACROSS ALL GATES!      ")
-    log_print("==================================================================")
+    print("\n==================================================================")
+    print(" 🎉 PIPELINE v2.1 100% COMPLETE & VERIFIED ACROSS ALL GATES!      ")
+    print("==================================================================")
 
 if __name__ == "__main__":
     t_arg = sys.argv[1] if len(sys.argv) > 1 else None

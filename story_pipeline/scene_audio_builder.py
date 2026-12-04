@@ -4,7 +4,6 @@ Streams voiceover directly from Microsoft Neural TTS with boundary="WordBoundary
 extracting millisecond-accurate start/end timestamps for every word and assembling
 high-retention Submagic-style 2-3 word dynamic subtitle chunks.
 """
-from story_pipeline.structured_log import log_print
 
 import asyncio
 import re
@@ -59,7 +58,7 @@ def get_audio_duration(file_path: Path) -> float:
         result = subprocess.run(cmd, capture_output=True, text=True, check=True)
         return float(result.stdout.strip())
     except Exception as e:
-        log_print(f"Notice: ffprobe duration fallback ({e})")
+        print(f"Notice: ffprobe duration fallback ({e})")
         return 4.0
 
 
@@ -164,7 +163,7 @@ async def build_scene_audios(scenes: list[dict]) -> list[dict]:
         scene["subtitle_chunks"] = subtitle_chunks
 
         total_frames += duration_frames
-        log_print(f"🎙️ Scene #{scene_num} [{scene.get('speaker_name', speaker)}]: {duration_sec:.2f}s ({duration_frames}f, {len(raw_words)} words, {len(subtitle_chunks)} chunks) -> {audio_filename}")
+        print(f"🎙️ Scene #{scene_num} [{scene.get('speaker_name', speaker)}]: {duration_sec:.2f}s ({duration_frames}f, {len(raw_words)} words, {len(subtitle_chunks)} chunks) -> {audio_filename}")
 
     # Lock total video length to exactly 1800 frames (60.0s @ 30fps)
     target_total = 1800
@@ -174,7 +173,7 @@ async def build_scene_audios(scenes: list[dict]) -> list[dict]:
         # Also extend last chunk's end frame
         if scenes[-1].get("subtitle_chunks"):
             scenes[-1]["subtitle_chunks"][-1]["end_frame"] += diff
-        log_print(f"⏱️ Adjusted final scene by +{diff} frames to lock composition to exactly 60.0s (1800 frames).")
+        print(f"⏱️ Adjusted final scene by +{diff} frames to lock composition to exactly 60.0s (1800 frames).")
     elif total_frames > target_total:
         scale = target_total / total_frames
         for sc in scenes:

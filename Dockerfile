@@ -1,30 +1,35 @@
-FROM python:3.12-slim
+# Lightweight Headless Remotion & Python Pipeline Container
+FROM node:20-bookworm-slim AS base
 
-ENV PYTHONDONTWRITEBYTECODE=1 \
-    PYTHONUNBUFFERED=1 \
-    APP_ENV=production \
-    PORT=8090 \
-    AUTOMATION_SQLITE_PATH=/app/data/automation.db
+# Install system dependencies for headless Chromium & FFmpeg
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    python3 \
+    python3-pip \
+    python3-venv \
+    ffmpeg \
+    chromium \
+    fonts-liberation \
+    ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+ENV PUPPETEER_EXECUTABLE_PATH=/usr/bin/chromium
+ENV PUPPETEER_SKIP_CHROMIUM_DOWNLOAD=true
+ENV PYTHONUNBUFFERED=1
 
 WORKDIR /app
 
-RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg \
-    && rm -rf /var/lib/apt/lists/* \
-    && groupadd -r -g 1000 autouser && useradd -r -u 1000 -g autouser autouser \
-    && mkdir -p /app/data /tmp && chown -R autouser:autouser /app
+# Install Node dependencies
+COPY video-app/package.json video-app/package-lock.json* ./video-app/
+RUN cd video-app && npm install --omit=dev
 
-COPY requirements.txt ./
+# Install Python dependencies
+COPY requirements.txt .
+RUN python3 -m venv /opt/venv
+ENV PATH="/opt/venv/bin:$PATH"
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY --chown=autouser:autouser app ./app
-COPY --chown=autouser:autouser static ./static
-COPY --chown=autouser:autouser story_pipeline ./story_pipeline
-COPY --chown=autouser:autouser main.py story_runner.py ./
+# Copy source code and assets
+COPY . .
 
-USER 1000
-EXPOSE 8090
-
-HEALTHCHECK --interval=20s --timeout=5s --start-period=10s --retries=3 \
-  CMD python3 -c "import os, urllib.request; urllib.request.urlopen(f'http://127.0.0.1:{os.getenv(\"PORT\", \"8090\")}/healthz', timeout=3)"
-
-CMD ["python3", "-m", "app.main"]
+# Run the 8-hour continuous scheduler by default (or override with python3 story_runner.py for one-shot jobs)
+CMD ["python3", "continuous_scheduler.py"]

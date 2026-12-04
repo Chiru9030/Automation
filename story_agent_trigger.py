@@ -2,7 +2,6 @@
 Antigravity Agent with 8-Hour Periodic Trigger for Story Automation.
 Uses google.antigravity.triggers.every to fire autonomous video production cycles.
 """
-from story_pipeline.structured_log import log_print
 
 import asyncio
 from pathlib import Path
@@ -16,15 +15,15 @@ from story_runner import process_next_story
 
 async def eight_hour_story_cycle(ctx: TriggerContext):
     """Trigger handler executed every 8 hours."""
-    log_print("\n⏰ [TRIGGER FIRED] Starting scheduled story video production...")
+    print("\n⏰ [TRIGGER FIRED] Starting scheduled story video production...")
     result = process_next_story()
     await ctx.send(f"Automated story pipeline cycle finished. Result: {result}")
 
 
 async def main():
-    log_print("==========================================================")
-    log_print(" Antigravity Autonomous Story Daemon (8-Hour Triggers)    ")
-    log_print("==========================================================")
+    print("==========================================================")
+    print(" Antigravity Autonomous Story Daemon (8-Hour Triggers)    ")
+    print("==========================================================")
 
     # Trigger fires every 8 hours (28,800 seconds)
     timer_trigger = every(8 * 3600, eight_hour_story_cycle)
@@ -40,9 +39,9 @@ async def main():
     )
 
     async with Agent(config) as agent:
-        log_print("Agent is active and monitoring the 8-hour schedule. Running first cycle now...")
+        print("Agent is active and monitoring the 8-hour schedule. Running first cycle now...")
         process_next_story()
-        log_print("Waiting for future periodic triggers (press Ctrl+C to stop)...")
+        print("Waiting for future periodic triggers (press Ctrl+C to stop)...")
         while True:
             await asyncio.sleep(3600)
 

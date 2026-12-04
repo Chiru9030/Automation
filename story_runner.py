@@ -15,7 +15,6 @@ Runs continuously on a 5-hour schedule or 1-click cloud trigger without manual b
 7. High-CTR Thumbnail Generation & Social Publishing (YouTube Shorts & Instagram Reels).
 8. Perpetual History Tracking.
 """
-from story_pipeline.structured_log import log_print
 
 import json
 import os
@@ -110,7 +109,7 @@ RENDER_TIMEOUT_SECONDS = 600
 def render_with_remotion(cmd: list, cwd: str, out_file: Path) -> bool:
     """Executes Remotion video render with breakout logic."""
     for attempt in range(1, MAX_RENDER_RETRIES + 1):
-        log_print(f"\n🎬 [Attempt {attempt}/{MAX_RENDER_RETRIES}] Rendering Remotion composition...")
+        print(f"\n🎬 [Attempt {attempt}/{MAX_RENDER_RETRIES}] Rendering Remotion composition...")
         try:
             result = subprocess.run(
                 cmd,
@@ -119,16 +118,16 @@ def render_with_remotion(cmd: list, cwd: str, out_file: Path) -> bool:
                 check=False,
             )
             if result.returncode == 0 and out_file.exists() and out_file.stat().st_size > 100_000:
-                log_print(f"✅ Render succeeded on attempt {attempt}!")
+                print(f"✅ Render succeeded on attempt {attempt}!")
                 return True
             else:
-                log_print(f"⚠️ Render failed with exit code: {result.returncode}")
+                print(f"⚠️ Render failed with exit code: {result.returncode}")
         except subprocess.TimeoutExpired:
-            log_print(f"⏱️ TIMEOUT: Rendering exceeded {RENDER_TIMEOUT_SECONDS}s.")
+            print(f"⏱️ TIMEOUT: Rendering exceeded {RENDER_TIMEOUT_SECONDS}s.")
             if out_file.exists():
                 out_file.unlink(missing_ok=True)
         except Exception as e:
-            log_print(f"⚠️ Unexpected render exception: {e}")
+            print(f"⚠️ Unexpected render exception: {e}")
 
         if attempt < MAX_RENDER_RETRIES:
             time.sleep(5)
@@ -140,9 +139,9 @@ PIPELINE_VERSION = "v1.6.0"
 
 def process_next_story(custom_topic: str | None = None, publish: bool = True) -> dict:
     RUN_TRACKER.reset()
-    log_print("\n==================================================================")
-    log_print(f" 🚀 Autonomous 7-Stage Viral Story Video Pipeline ({PIPELINE_VERSION}) Initiated")
-    log_print("==================================================================")
+    print("\n==================================================================")
+    print(f" 🚀 Autonomous 7-Stage Viral Story Video Pipeline ({PIPELINE_VERSION}) Initiated")
+    print("==================================================================")
 
     current_stage = "Stage 1: Dynamic Viral Topic Generator"
     try:
@@ -152,7 +151,7 @@ def process_next_story(custom_topic: str | None = None, publish: bool = True) ->
         try:
             cleanup_storage(keep_episodes=3, verbose=True)
         except Exception as e_clean:
-            log_print(f"⚠️ [Storage Cleaner Notice] Pre-flight cleanup warning: {e_clean}")
+            print(f"⚠️ [Storage Cleaner Notice] Pre-flight cleanup warning: {e_clean}")
 
         # -------------------------------------------------------------
         # STAGE 0: Pre-Flight Backlog Queue Drainage (Self-Healing Publishing)
@@ -165,8 +164,8 @@ def process_next_story(custom_topic: str | None = None, publish: bool = True) ->
                 vid_p = Path(item.get("video_path", ""))
                 thumb_p = Path(item.get("thumbnail_path", ""))
                 if vid_p.exists():
-                    log_print(f"\n📦 [Backlog Queue Engine] Found certified pending Episode #{queued_ep}: '{item.get('title')}'")
-                    log_print("   Attempting upload to resolve backlog...")
+                    print(f"\n📦 [Backlog Queue Engine] Found certified pending Episode #{queued_ep}: '{item.get('title')}'")
+                    print("   Attempting upload to resolve backlog...")
                     yt_res = upload_to_youtube(
                         str(vid_p),
                         item.get("title"),
@@ -176,7 +175,7 @@ def process_next_story(custom_topic: str | None = None, publish: bool = True) ->
                         pinned_comment=item.get("pinned_comment"),
                     )
                     if not (yt_res.startswith("[QUOTA_EXCEEDED]") or yt_res.startswith("[AUTH_EXPIRED]") or yt_res.startswith("[UPLOAD_FAILED]")):
-                        log_print(f"🎉 [Backlog Queue Engine] Successfully published queued Episode #{queued_ep}!")
+                        print(f"🎉 [Backlog Queue Engine] Successfully published queued Episode #{queued_ep}!")
                         dequeue_backlog_episode(queued_ep)
                         history = load_history()
                         proc_list = history.get("processed_chapters", [])
@@ -202,8 +201,8 @@ def process_next_story(custom_topic: str | None = None, publish: bool = True) ->
                             "youtube_res": yt_res,
                         }
                     else:
-                        log_print(f"⚠️ [Backlog Queue Engine] YouTube upload waiting ({yt_res}).")
-                        log_print("   Preserving runner minutes. Exiting cleanly until token/quota available.")
+                        print(f"⚠️ [Backlog Queue Engine] YouTube upload waiting ({yt_res}).")
+                        print("   Preserving runner minutes. Exiting cleanly until token/quota available.")
                         return {
                             "status": "UPLOAD_POSTPONED",
                             "episode": queued_ep,
@@ -214,7 +213,7 @@ def process_next_story(custom_topic: str | None = None, publish: bool = True) ->
         # -------------------------------------------------------------
         custom_override = custom_topic or os.getenv("CUSTOM_TOPIC")
         if custom_override and custom_override.strip():
-            log_print(f"\n💡 [Custom User Topic Mode] Generating video for: '{custom_override.strip()}'")
+            print(f"\n💡 [Custom User Topic Mode] Generating video for: '{custom_override.strip()}'")
             history = load_history()
             ep_num = history.get("episode_count", 0) + 1
             c_low = custom_override.lower()
@@ -249,7 +248,7 @@ def process_next_story(custom_topic: str | None = None, publish: bool = True) ->
                 "episode": ep_num,
             }
         else:
-            log_print("\n💡 [Stage 1/7] Generating unique viral high-curiosity topic...")
+            print("\n💡 [Stage 1/7] Generating unique viral high-curiosity topic...")
             topic_data = generate_unique_viral_topic()
 
         ep_num = topic_data.get("episode", 1)
@@ -259,14 +258,14 @@ def process_next_story(custom_topic: str | None = None, publish: bool = True) ->
         chapter_id = f"dynamic::{chapter_title}::Ep{ep_num}"
         book_name = "Dynamic Viral Curiosity Universe"
 
-        log_print(f"🎯 Target Concept: '{chapter_title}'")
-        log_print(f"   Category: {genre} | Visual Style: {topic_data.get('style', '3D Pixar')}")
+        print(f"🎯 Target Concept: '{chapter_title}'")
+        print(f"   Category: {genre} | Visual Style: {topic_data.get('style', '3D Pixar')}")
 
         # -------------------------------------------------------------
         # STAGE 2: 59-Second Hook-Driven Narrative Script Engine & Gate 1 Auditor
         # -------------------------------------------------------------
         current_stage = "Stage 2: Rapid-Cut Narrative Script Engine"
-        log_print("\n✍️ [Stage 2/7] Generating rapid-cut viral script (12-16 scenes with persistent top hook banner)...")
+        print("\n✍️ [Stage 2/7] Generating rapid-cut viral script (12-16 scenes with persistent top hook banner)...")
         script_data = None
         for script_attempt in range(1, 4):
             try:
@@ -278,7 +277,7 @@ def process_next_story(custom_topic: str | None = None, publish: bool = True) ->
                 audit_scientific_factuality(script_data)
                 break
             except QualityAuditError as s_err:
-                log_print(f"⚠️ [Gate 1 Rejection] Script attempt {script_attempt}/3 failed: {s_err}")
+                print(f"⚠️ [Gate 1 Rejection] Script attempt {script_attempt}/3 failed: {s_err}")
                 notify_audit_rejection(
                     gate_name="Gate 1: Story Script & Hook",
                     item_name=f"Episode #{ep_num} Script",
@@ -303,14 +302,14 @@ def process_next_story(custom_topic: str | None = None, publish: bool = True) ->
         current_stage = "Foley SFX Engine"
         PUBLIC_SFX_DIR.mkdir(parents=True, exist_ok=True)
         if not (PUBLIC_SFX_DIR / "whoosh.wav").exists():
-            log_print("🔊 Synthesizing Foley SFX Suite...")
+            print("🔊 Synthesizing Foley SFX Suite...")
             generate_all_sfx()
 
         # -------------------------------------------------------------
         # STAGE 3: High-Definition 3D Pixar & CGI Image Generator
         # -------------------------------------------------------------
         current_stage = "Stage 3: 3D Pixar Visual Engine"
-        log_print(f"\n🎨 [Stage 3/7] Generating enhanced 3D Pixar visuals for all {len(beats)} beats...")
+        print(f"\n🎨 [Stage 3/7] Generating enhanced 3D Pixar visuals for all {len(beats)} beats...")
         PUBLIC_IMAGES_DIR.mkdir(parents=True, exist_ok=True)
         generate_all_beat_images(beats, ep_num)
 
@@ -322,7 +321,7 @@ def process_next_story(custom_topic: str | None = None, publish: bool = True) ->
         # STAGE 4 & 5: Neural Audio & Exact Word Synchronization
         # -------------------------------------------------------------
         current_stage = "Stage 4 & 5: Neural Audio & Exact Word Boundaries"
-        log_print("\n🎙️ [Stage 4 & 5/7] Synthesizing multi-speaker neural voiceovers & word boundaries...")
+        print("\n🎙️ [Stage 4 & 5/7] Synthesizing multi-speaker neural voiceovers & word boundaries...")
         PUBLIC_AUDIO_DIR.mkdir(parents=True, exist_ok=True)
         beats = build_audio_and_timings_sync(beats, episode_num=ep_num)
         script_data["beats"] = beats
@@ -336,7 +335,7 @@ def process_next_story(custom_topic: str | None = None, publish: bool = True) ->
         # STAGE 6: Kinetic Subtitles & Typography Compilation
         # -------------------------------------------------------------
         current_stage = "Stage 6: Kinetic Subtitles Compilation"
-        log_print(f"\n✨ [Stage 6/7] Compiling discrete kinetic subtitles (safe lower-third MarginV=420, Ep #{ep_num})...")
+        print(f"\n✨ [Stage 6/7] Compiling discrete kinetic subtitles (safe lower-third MarginV=420, Ep #{ep_num})...")
         ass_path = OUTPUT_DIR / "fast_render_tmp" / "subtitles.ass"
         from story_pipeline.kinetic_subtitle_engine import compile_kinetic_subtitles, get_typography_preset
         active_preset = get_typography_preset(episode_num=ep_num)
@@ -355,7 +354,7 @@ def process_next_story(custom_topic: str | None = None, publish: bool = True) ->
 
         # Generate genre-tailored sound design & dynamic 3-act audio arc (58.0s)
         current_stage = "Audio Mixing & BGM Engine"
-        log_print(f"🎵 Generating dynamic sound design & 3-act audio arc for '{genre}' (58.0s)...")
+        print(f"🎵 Generating dynamic sound design & 3-act audio arc for '{genre}' (58.0s)...")
         generate_all_sfx(category=genre)
 
         # Save complete story data
@@ -375,10 +374,10 @@ def process_next_story(custom_topic: str | None = None, publish: bool = True) ->
                 render_fast_story_video(script_data, out_mp4)
                 render_success = out_mp4.exists() and out_mp4.stat().st_size > 100_000
             except Exception as e:
-                log_print(f"⚠️ Lightning render issue ({e}). Falling back to Remotion...")
+                print(f"⚠️ Lightning render issue ({e}). Falling back to Remotion...")
 
         if not render_success:
-            log_print(f"\n🎬 Rendering via Remotion composition (Timeout: {RENDER_TIMEOUT_SECONDS}s)...")
+            print(f"\n🎬 Rendering via Remotion composition (Timeout: {RENDER_TIMEOUT_SECONDS}s)...")
             cmd = [
                 "npx",
                 "remotion",
@@ -396,11 +395,11 @@ def process_next_story(custom_topic: str | None = None, publish: bool = True) ->
         # Gate 5: Zero-Upload Safety Guard & Comprehensive Multi-Pillar Audit
         # -------------------------------------------------------------
         current_stage = "Gate 5: Zero-Upload Pre-Flight Safety Certification"
-        log_print("\n🛡️ [Zero-Upload Safety Guard] Running comprehensive pre-flight verification...")
+        print("\n🛡️ [Zero-Upload Safety Guard] Running comprehensive pre-flight verification...")
         try:
             cert = audit_final_rendered_video(out_mp4, ass_path=ass_path)
         except Exception as audit_err:
-            log_print(f"🛑 [ZERO-UPLOAD SAFETY HALT] Pre-upload verification rejected video: {audit_err}")
+            print(f"🛑 [ZERO-UPLOAD SAFETY HALT] Pre-upload verification rejected video: {audit_err}")
             notify_zero_upload_blocked(
                 episode_num=ep_num,
                 title=chapter_title,
@@ -412,14 +411,14 @@ def process_next_story(custom_topic: str | None = None, publish: bool = True) ->
         # High-CTR Thumbnail Generation
         # -------------------------------------------------------------
         current_stage = "Thumbnail Generation"
-        log_print("\n📸 Generating High-CTR A/B/C Thumbnail Suite...")
+        print("\n📸 Generating High-CTR A/B/C Thumbnail Suite...")
         hook_hl = script_data.get("hook_headline", "WHAT HAPPENS NEXT?!")
         from story_pipeline.thumbnail_generator import generate_abc_thumbnail_suite
         thumb_suite = generate_abc_thumbnail_suite(ep_num, hook_hl, category=genre, video_path=out_mp4)
         variant_keys = ["variant_a", "variant_b", "variant_c"]
         chosen_variant_key = variant_keys[ep_num % len(variant_keys)]
         thumb_path = thumb_suite[chosen_variant_key]
-        log_print(f"🎯 Selected Production Thumbnail Split-Test: {chosen_variant_key.upper()} ({Path(thumb_path).name})")
+        print(f"🎯 Selected Production Thumbnail Split-Test: {chosen_variant_key.upper()} ({Path(thumb_path).name})")
         script_data["thumbnail_variant"] = chosen_variant_key
 
         # -------------------------------------------------------------
@@ -429,7 +428,7 @@ def process_next_story(custom_topic: str | None = None, publish: bool = True) ->
             from story_pipeline.carousel_generator import generate_swipeable_carousel
             generate_swipeable_carousel(script_data, ep_num)
         except Exception as e_car:
-            log_print(f"Notice: Carousel generation skipped ({e_car})")
+            print(f"Notice: Carousel generation skipped ({e_car})")
 
         # -------------------------------------------------------------
         # Automated Social Media Publishing (Skipped if publish=False)
@@ -448,7 +447,7 @@ def process_next_story(custom_topic: str | None = None, publish: bool = True) ->
         variant_labels = ["VARIANT_A (Question Hook)", "VARIANT_B (Revelation)", "VARIANT_C (Hypothetical Paradox)"]
         chosen_title_idx = ep_num % len(title_variants)
         yt_title = title_variants[chosen_title_idx]
-        log_print(f"🎯 Selected Production Title Split-Test: {variant_labels[chosen_title_idx]} -> '{yt_title}'")
+        print(f"🎯 Selected Production Title Split-Test: {variant_labels[chosen_title_idx]} -> '{yt_title}'")
         script_data["title_suite"] = {
             "variant_a": title_variants[0],
             "variant_b": title_variants[1],
@@ -495,7 +494,7 @@ def process_next_story(custom_topic: str | None = None, publish: bool = True) ->
         ig_caption = f"🚨 {chapter_title} (Part {ep_num})\n\n{hook_hl}\n\nFollow for more episodes every day! 🎬✨ {' '.join(hashtags)}"
 
         if publish:
-            log_print("\n📤 Publishing to social platforms...")
+            print("\n📤 Publishing to social platforms...")
             yt_res = upload_to_youtube(
                 str(out_mp4),
                 yt_title,
@@ -504,12 +503,12 @@ def process_next_story(custom_topic: str | None = None, publish: bool = True) ->
                 thumbnail_path=str(thumb_path),
                 pinned_comment=pinned_comm,
             )
-            log_print(f"YouTube: {yt_res}")
+            print(f"YouTube: {yt_res}")
 
             if yt_res.startswith("[QUOTA_EXCEEDED]") or yt_res.startswith("[AUTH_EXPIRED]") or yt_res.startswith("[UPLOAD_FAILED]"):
                 status_type = "QUOTA_EXCEEDED" if yt_res.startswith("[QUOTA_EXCEEDED]") else "AUTH_REQUIRED"
-                log_print(f"\n⚠️ [{status_type}] Social publishing postponed: {yt_res}")
-                log_print("   Holding history counter at current episode. Enqueuing into backlog_queue.json.")
+                print(f"\n⚠️ [{status_type}] Social publishing postponed: {yt_res}")
+                print("   Holding history counter at current episode. Enqueuing into backlog_queue.json.")
                 enqueue_backlog_episode(
                     episode_num=ep_num,
                     chapter_id=chapter_id,
@@ -538,9 +537,9 @@ def process_next_story(custom_topic: str | None = None, publish: bool = True) ->
                 }
 
             ig_res = upload_to_instagram(str(out_mp4), ig_caption)
-            log_print(f"Instagram: {ig_res}")
+            print(f"Instagram: {ig_res}")
         else:
-            log_print("\n🧪 [Sample Mode Active] Video rendered & certified locally. Social publishing skipped.")
+            print("\n🧪 [Sample Mode Active] Video rendered & certified locally. Social publishing skipped.")
             yt_res = "[LOCAL SAMPLE] Video generated locally, upload skipped."
             ig_res = "[LOCAL SAMPLE] Video generated locally, upload skipped."
 
@@ -576,13 +575,13 @@ def process_next_story(custom_topic: str | None = None, publish: bool = True) ->
         try:
             cleanup_storage(keep_episodes=3, verbose=True)
         except Exception as e_clean:
-            log_print(f"⚠️ [Storage Cleaner Notice] Post-flight cleanup warning: {e_clean}")
+            print(f"⚠️ [Storage Cleaner Notice] Post-flight cleanup warning: {e_clean}")
 
-        log_print("\n==================================================================")
-        log_print(f" 🎉 Episode #{ep_num} 100% Certified & Published!")
-        log_print(f"   • Video: {out_mp4.name} ({cert['duration']:.2f}s, {cert['size_mb']} MB)")
-        log_print(f"   • Thumbnail: {Path(thumb_path).name}")
-        log_print("==================================================================")
+        print("\n==================================================================")
+        print(f" 🎉 Episode #{ep_num} 100% Certified & Published!")
+        print(f"   • Video: {out_mp4.name} ({cert['duration']:.2f}s, {cert['size_mb']} MB)")
+        print(f"   • Thumbnail: {Path(thumb_path).name}")
+        print("==================================================================")
 
         return {
             "status": "SUCCESS",
@@ -593,8 +592,8 @@ def process_next_story(custom_topic: str | None = None, publish: bool = True) ->
             "duration": cert["duration"],
         }
     except Exception as e:
-        log_print(f"\n🚨 [CRITICAL AUDIT HALT] Pipeline rejected at: [{current_stage}]")
-        log_print(f"   Reason: {e}")
+        print(f"\n🚨 [CRITICAL AUDIT HALT] Pipeline rejected at: [{current_stage}]")
+        print(f"   Reason: {e}")
         trigger_failure_training(stage_name=current_stage, error=e)
         raise
 
@@ -619,6 +618,6 @@ if __name__ == "__main__":
             publish=should_publish,
         )
     except Exception as e:
-        log_print(f"🚨 Pipeline Fatal Error: {e}")
+        print(f"🚨 Pipeline Fatal Error: {e}")
         notify_error(stage_name="Autonomous Story Pipeline", error_msg=str(e), exc=e)
         sys.exit(1)

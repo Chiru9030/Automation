@@ -4,7 +4,6 @@ Generates broadcast-grade whooshes, cinematic sub-bass impact booms, risers,
 thematic ambient soundbeds, and 3-stage dynamic soundtrack arcs
 using Python's standard 'wave', 'math', and 'struct' libraries (zero external dependencies).
 """
-from story_pipeline.structured_log import log_print
 
 import math
 import random
@@ -28,7 +27,7 @@ def write_wav(path: Path, frames: bytearray):
         wf.setsampwidth(2)  # 16-bit
         wf.setframerate(SAMPLE_RATE)
         wf.writeframes(frames)
-    log_print(f"🔊 Generated SFX: {path.name}")
+    print(f"🔊 Generated SFX: {path.name}")
 
 
 def generate_whoosh(output_path: Path, duration: float = 0.5):

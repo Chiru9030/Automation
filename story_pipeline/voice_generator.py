@@ -2,7 +2,6 @@
 AI Voice Narration Generator using edge-tts.
 Produces studio-grade storytelling voiceover for 60-second video shorts.
 """
-from story_pipeline.structured_log import log_print
 
 import asyncio
 from pathlib import Path
@@ -26,7 +25,7 @@ async def generate_voiceover(
     output_mp3.parent.mkdir(parents=True, exist_ok=True)
     communicate = edge_tts.Communicate(narration_text, voice=voice, rate=rate)
     await communicate.save(str(output_mp3))
-    log_print(f" Generated voiceover audio: {output_mp3}")
+    print(f" Generated voiceover audio: {output_mp3}")
     return output_mp3
 
 

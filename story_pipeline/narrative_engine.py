@@ -3,7 +3,6 @@ Viral Production-Grade Storytelling Engine.
 Crafts 5 high-retention cinematic story beats (10-14 seconds each)
 engineered with open loops, emotional stakes, tension buildup, and viral cliffhangers.
 """
-from story_pipeline.structured_log import log_print
 
 import os
 from dotenv import load_dotenv
@@ -112,7 +111,7 @@ def generate_cinematic_story(book_title: str, chapter_title: str, raw_scenes: li
             })
 
     total_words = sum(len(s["narration"].split()) for s in script_scenes)
-    log_print(f"🎬 Production 5-Beat Narrative Arc Generated: {len(script_scenes)} cinematic scenes (Total: {total_words} words)")
+    print(f"🎬 Production 5-Beat Narrative Arc Generated: {len(script_scenes)} cinematic scenes (Total: {total_words} words)")
 
     return {
         "title": book_title,

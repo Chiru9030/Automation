@@ -5,7 +5,6 @@ Delivers EXACTLY 1 comprehensive notification per execution:
 2. Run Tracker: Collects models used, failed models (with 1-line reason), failed steps/retries (with 1-line reason), and output metrics.
 3. Zero Intermediate Spam: Rejection and fallback alerts are recorded silently in-memory and summarized in the single final dispatch.
 """
-from story_pipeline.structured_log import log_print
 
 import html
 import os
@@ -158,7 +157,7 @@ def send_telegram_message(text: str, parse_mode: str | None = "HTML", reply_mark
     """Sends a text message to your mobile Telegram chat with automatic HTML-to-plain fallback."""
     bot_token, chat_id = get_telegram_creds()
     if not bot_token or not chat_id:
-        log_print("⚠️ Telegram skipped: TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID missing in environment.")
+        print("⚠️ Telegram skipped: TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID missing in environment.")
         return False
 
     try:
@@ -177,12 +176,12 @@ def send_telegram_message(text: str, parse_mode: str | None = "HTML", reply_mark
 
         res = requests.post(url, json=payload, timeout=20)
         if res.status_code == 200:
-            log_print("✅ Telegram notification delivered successfully!")
+            print("✅ Telegram notification delivered successfully!")
             return True
         else:
-            log_print(f"⚠️ Telegram API error ({res.status_code}): {res.text}")
+            print(f"⚠️ Telegram API error ({res.status_code}): {res.text}")
             if parse_mode:
-                log_print("🔄 Retrying Telegram message in plain text format...")
+                print("🔄 Retrying Telegram message in plain text format...")
                 payload.pop("parse_mode", None)
                 clean_text = (
                     text.replace("<b>", "")
@@ -195,13 +194,13 @@ def send_telegram_message(text: str, parse_mode: str | None = "HTML", reply_mark
                 payload["text"] = clean_text
                 res2 = requests.post(url, json=payload, timeout=20)
                 if res2.status_code == 200:
-                    log_print("✅ Telegram notification delivered (plain text fallback)!")
+                    print("✅ Telegram notification delivered (plain text fallback)!")
                     return True
                 else:
-                    log_print(f"⚠️ Telegram retry error ({res2.status_code}): {res2.text}")
+                    print(f"⚠️ Telegram retry error ({res2.status_code}): {res2.text}")
             return False
     except Exception as e:
-        log_print(f"⚠️ Telegram message dispatch error: {e}")
+        print(f"⚠️ Telegram message dispatch error: {e}")
         return False
 
 
@@ -228,7 +227,7 @@ def send_telegram_video(
         return False
 
     if not video_path.exists():
-        log_print(f"⚠️ Video file missing for Telegram send: {video_path}")
+        print(f"⚠️ Video file missing for Telegram send: {video_path}")
         return False
 
     file_size_mb = video_path.stat().st_size / 1_000_000
@@ -236,7 +235,7 @@ def send_telegram_video(
     temp_mobile = None
 
     if file_size_mb > 49.0:
-        log_print(f"ℹ️ Video size ({file_size_mb:.1f}MB) exceeds Telegram's 50MB direct bot limit. Transcoding fast mobile preview...")
+        print(f"ℹ️ Video size ({file_size_mb:.1f}MB) exceeds Telegram's 50MB direct bot limit. Transcoding fast mobile preview...")
         temp_mobile = video_path.with_name(f"mobile_{video_path.name}")
         cmd_transcode = [
             "ffmpeg", "-y", "-i", str(video_path),
@@ -249,9 +248,9 @@ def send_telegram_video(
             subprocess.run(cmd_transcode, check=True, capture_output=True)
             if temp_mobile.exists() and temp_mobile.stat().st_size < 49_000_000:
                 actual_upload_path = temp_mobile
-                log_print(f"📱 Compressed mobile preview ready: {temp_mobile.stat().st_size / 1_000_000:.1f} MB")
+                print(f"📱 Compressed mobile preview ready: {temp_mobile.stat().st_size / 1_000_000:.1f} MB")
         except Exception as e_tc:
-            log_print(f"⚠️ Mobile transcode note ({e_tc})")
+            print(f"⚠️ Mobile transcode note ({e_tc})")
 
     try:
         import requests
@@ -272,21 +271,21 @@ def send_telegram_video(
             files = {"video": vf}
             res = requests.post(url, data=data, files=files, timeout=180)
             if res.status_code == 200:
-                log_print("✅ Telegram video preview + logging report delivered successfully!")
+                print("✅ Telegram video preview + logging report delivered successfully!")
                 return True
             else:
-                log_print(f"⚠️ Telegram video upload error ({res.status_code}): {res.text}")
+                print(f"⚠️ Telegram video upload error ({res.status_code}): {res.text}")
                 # Try fallback without HTML parse_mode
                 data.pop("parse_mode", None)
                 data["caption"] = caption.replace("<b>", "").replace("</b>", "").replace("<i>", "").replace("</i>", "")[:1000]
                 vf.seek(0)
                 res2 = requests.post(url, data=data, files={"video": vf}, timeout=180)
                 if res2.status_code == 200:
-                    log_print("✅ Telegram video preview delivered (plain text fallback)!")
+                    print("✅ Telegram video preview delivered (plain text fallback)!")
                     return True
                 return False
     except Exception as e:
-        log_print(f"⚠️ Telegram video dispatch error: {e}")
+        print(f"⚠️ Telegram video dispatch error: {e}")
         return False
     finally:
         if temp_mobile and temp_mobile.exists():
@@ -302,7 +301,7 @@ def send_unified_telegram_dispatch(video_path: Path | None = None) -> bool:
     """
     global RUN_TRACKER
     if RUN_TRACKER.dispatched:
-        log_print("ℹ️ Telegram dispatch already completed for this execution. Skipping duplicate.")
+        print("ℹ️ Telegram dispatch already completed for this execution. Skipping duplicate.")
         return True
 
     RUN_TRACKER.dispatched = True
@@ -327,7 +326,7 @@ def send_unified_telegram_dispatch(video_path: Path | None = None) -> bool:
 
     # 1. Try single dispatch with video + caption
     if video_path and Path(video_path).exists() and RUN_TRACKER.status in ["SUCCESS", "QUOTA_EXCEEDED"]:
-        log_print("📱 Sending single unified Telegram video with logging report caption...")
+        print("📱 Sending single unified Telegram video with logging report caption...")
         success = send_telegram_video(
             Path(video_path),
             caption=report,
@@ -336,10 +335,10 @@ def send_unified_telegram_dispatch(video_path: Path | None = None) -> bool:
         )
         if success:
             return True
-        log_print("⚠️ Video upload failed or timed out; falling back to single structured text message...")
+        print("⚠️ Video upload failed or timed out; falling back to single structured text message...")
 
     # 2. Fallback or non-video dispatch: exactly 1 text message
-    log_print("📱 Sending single unified Telegram text report...")
+    print("📱 Sending single unified Telegram text report...")
     return send_telegram_message(report, reply_markup=buttons)
 
 
@@ -358,7 +357,7 @@ def notify_quota_exceeded(
         "Stage 7: YouTube Upload",
         "YouTube 24h upload limit reached (uploadLimitExceeded). Video certified & preserved in artifacts."
     )
-    log_print(f"[RUN_TRACKER] YouTube upload quota reached for Ep #{episode_num}. Video saved to artifacts.")
+    print(f"[RUN_TRACKER] YouTube upload quota reached for Ep #{episode_num}. Video saved to artifacts.")
     return send_unified_telegram_dispatch(video_path=video_path)
 
 
@@ -391,7 +390,7 @@ def notify_success(
 def notify_fallback(stage_name: str, details: str) -> bool:
     """Silently records engine fallback into the run tracker without sending intermediate messages."""
     RUN_TRACKER.record_model_failure(stage_name, details)
-    log_print(f"[RUN_TRACKER] Recorded model fallback: {stage_name} -> {details}")
+    print(f"[RUN_TRACKER] Recorded model fallback: {stage_name} -> {details}")
     return True
 
 
@@ -407,7 +406,7 @@ def notify_audit_rejection(
     step_desc = f"{gate_name} [{item_name}]"
     reason_clean = f"Attempt {attempt}/{max_attempts}: {reason}"
     RUN_TRACKER.record_step_failure(step_desc, reason_clean)
-    log_print(f"[RUN_TRACKER] Recorded audit retry: {step_desc} -> {reason_clean}")
+    print(f"[RUN_TRACKER] Recorded audit retry: {step_desc} -> {reason_clean}")
     return True
 
 
@@ -416,7 +415,7 @@ def notify_zero_upload_blocked(episode_num: int, title: str, reason: str) -> boo
     RUN_TRACKER.set_topic(title, episode_num)
     RUN_TRACKER.status = "BLOCKED"
     RUN_TRACKER.record_step_failure("Zero-Upload Safety Guard", reason)
-    log_print(f"[RUN_TRACKER] Zero-Upload Safety Guard blocked publication: {reason}")
+    print(f"[RUN_TRACKER] Zero-Upload Safety Guard blocked publication: {reason}")
     return send_unified_telegram_dispatch(video_path=None)
 
 
@@ -425,5 +424,5 @@ def notify_error(stage_name: str, error_msg: str, exc: Exception | None = None) 
     RUN_TRACKER.status = "FAILED"
     clean_err = str(error_msg)[:120]
     RUN_TRACKER.record_step_failure(stage_name, clean_err)
-    log_print(f"[RUN_TRACKER] Recorded fatal failure in {stage_name}: {clean_err}")
+    print(f"[RUN_TRACKER] Recorded fatal failure in {stage_name}: {clean_err}")
     return send_unified_telegram_dispatch(video_path=None)

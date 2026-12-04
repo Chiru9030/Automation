@@ -10,7 +10,6 @@ Every 5 hours, it:
 6. Updates episode history.
 7. Sleeps for 5 hours and repeats!
 """
-from story_pipeline.structured_log import log_print
 
 import argparse
 import datetime
@@ -32,12 +31,12 @@ COOLDOWN_ON_ERROR_SECONDS = 600  # 10 minutes
 def run_continuous_daemon(interval_hours: float = DEFAULT_INTERVAL_HOURS):
     interval_seconds = int(interval_hours * 3600)
 
-    log_print("=============================================================")
-    log_print(f" ⏳ Continuous Story-to-Shorts Daemon Initialized ")
-    log_print(f" Cadence: Every {interval_hours} hours ({interval_seconds} seconds)")
-    log_print(" Watching folder: books/")
-    log_print(" Safety: Circuit breaker active (Max retries: 2, Timeout: 360s)")
-    log_print("=============================================================")
+    print("=============================================================")
+    print(f" ⏳ Continuous Story-to-Shorts Daemon Initialized ")
+    print(f" Cadence: Every {interval_hours} hours ({interval_seconds} seconds)")
+    print(" Watching folder: books/")
+    print(" Safety: Circuit breaker active (Max retries: 2, Timeout: 360s)")
+    print("=============================================================")
 
     iteration = 0
     consecutive_failures = 0
@@ -45,42 +44,42 @@ def run_continuous_daemon(interval_hours: float = DEFAULT_INTERVAL_HOURS):
     while True:
         iteration += 1
         now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        log_print(f"\n[Cycle #{iteration} - {now_str}] Executing story video pipeline...")
+        print(f"\n[Cycle #{iteration} - {now_str}] Executing story video pipeline...")
 
         try:
             result = process_next_story()
             status = result.get("status")
-            log_print(f"[Cycle #{iteration} Status]: {status}")
+            print(f"[Cycle #{iteration} Status]: {status}")
 
             if status == "SUCCESS":
                 consecutive_failures = 0
             elif status == "NO_NEW_STORIES":
-                log_print("ℹ️ Waiting for new book upload in 'books/'.")
+                print("ℹ️ Waiting for new book upload in 'books/'.")
             else:
                 consecutive_failures += 1
-                log_print(f"⚠️ Cycle encountered non-fatal failure ({status}). Failure count: {consecutive_failures}")
+                print(f"⚠️ Cycle encountered non-fatal failure ({status}). Failure count: {consecutive_failures}")
 
         except Exception as e:
             consecutive_failures += 1
-            log_print(f"❌ [Cycle #{iteration} Exception]: {e}")
+            print(f"❌ [Cycle #{iteration} Exception]: {e}")
 
         # Check circuit breaker
         if consecutive_failures >= MAX_CONSECUTIVE_FAILURES:
-            log_print(f"\n🛑 CIRCUIT BREAKER TRIGGERED: {MAX_CONSECUTIVE_FAILURES} consecutive failures.")
-            log_print(f"Pausing for {COOLDOWN_ON_ERROR_SECONDS // 60} minutes cooldown before resetting...")
+            print(f"\n🛑 CIRCUIT BREAKER TRIGGERED: {MAX_CONSECUTIVE_FAILURES} consecutive failures.")
+            print(f"Pausing for {COOLDOWN_ON_ERROR_SECONDS // 60} minutes cooldown before resetting...")
             time.sleep(COOLDOWN_ON_ERROR_SECONDS)
             consecutive_failures = 0
             continue
 
         next_run_dt = datetime.datetime.now() + datetime.timedelta(seconds=interval_seconds)
-        log_print(f"\n💤 Sleeping for {interval_hours} hours...")
-        log_print(f"📅 Next scheduled story production: {next_run_dt.strftime('%Y-%m-%d %H:%M:%S')}")
-        log_print("Tip: Drop new PDF or TXT story books into 'books/' anytime!\n")
+        print(f"\n💤 Sleeping for {interval_hours} hours...")
+        print(f"📅 Next scheduled story production: {next_run_dt.strftime('%Y-%m-%d %H:%M:%S')}")
+        print("Tip: Drop new PDF or TXT story books into 'books/' anytime!\n")
 
         try:
             time.sleep(interval_seconds)
         except KeyboardInterrupt:
-            log_print("\n🛑 Continuous scheduler stopped by user.")
+            print("\n🛑 Continuous scheduler stopped by user.")
             break
 
 
@@ -100,7 +99,7 @@ if __name__ == "__main__":
     args = parser.parse_args()
 
     if args.test:
-        log_print("Running single test cycle...")
+        print("Running single test cycle...")
         process_next_story()
     else:
         run_continuous_daemon(interval_hours=args.interval)

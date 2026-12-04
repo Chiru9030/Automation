@@ -10,7 +10,6 @@ Zero Procedural Lines Policy:
 Every single asset must be an authentic, photorealistic or 3D AI neural generation.
 If all models fail, execution is halted by the Zero-Upload Safety Guard.
 """
-from story_pipeline.structured_log import log_print, log_recoverable_error
 
 import base64
 import json
@@ -150,7 +149,7 @@ def generate_imagen3_google(prompt: str, output_path: Path, seed: int = 42) -> b
     # Method A: Try official google-genai SDK
     try:
         from google import genai
-        log_print(f"[IMAGE-ENGINE] [TIER-1: Google Imagen 3] Requesting via google-genai SDK: '{prompt[:45]}...'")
+        print(f"[IMAGE-ENGINE] [TIER-1: Google Imagen 3] Requesting via google-genai SDK: '{prompt[:45]}...'")
         client = genai.Client(api_key=api_key)
 
         def _call_sdk():
@@ -175,19 +174,19 @@ def generate_imagen3_google(prompt: str, output_path: Path, seed: int = 42) -> b
                 im_std.save(output_path, "JPEG", quality=95)
             temp_raw.unlink(missing_ok=True)
             if output_path.exists() and output_path.stat().st_size > 25_000:
-                log_print(f"[IMAGE-ENGINE] [TIER-1] Google Imagen 3 (SDK) rendered {output_path.name} successfully!")
+                print(f"[IMAGE-ENGINE] [TIER-1] Google Imagen 3 (SDK) rendered {output_path.name} successfully!")
                 try:
                     from story_pipeline.telegram_notifier import RUN_TRACKER
                     RUN_TRACKER.set_model_used("Visuals", "Google Imagen 3 (imagen-3.0-generate-002)")
-                except Exception as _exc:
-                    log_recoverable_error("story_pipeline/hd_image_engine.py:181", _exc)
+                except Exception:
+                    pass
                 return True
     except Exception as e_sdk:
-        log_print(f"[IMAGE-ENGINE] [TIER-1 Notice] SDK method notice ({str(e_sdk)[:80]}). Trying REST fallback...")
+        print(f"[IMAGE-ENGINE] [TIER-1 Notice] SDK method notice ({str(e_sdk)[:80]}). Trying REST fallback...")
 
     # Method B: Direct REST API Fallback
     try:
-        log_print(f"[IMAGE-ENGINE] [TIER-1: Google Imagen 3] Requesting AI Studio REST: '{prompt[:45]}...'")
+        print(f"[IMAGE-ENGINE] [TIER-1: Google Imagen 3] Requesting AI Studio REST: '{prompt[:45]}...'")
         url = f"https://generativelanguage.googleapis.com/v1beta/models/imagen-3.0-generate-002:predict?key={api_key}"
         headers = {"Content-Type": "application/json"}
         payload = json.dumps({
@@ -216,25 +215,25 @@ def generate_imagen3_google(prompt: str, output_path: Path, seed: int = 42) -> b
                 im_std.save(output_path, "JPEG", quality=95)
             temp_raw.unlink(missing_ok=True)
             if output_path.exists() and output_path.stat().st_size > 25_000:
-                log_print(f"[IMAGE-ENGINE] [TIER-1] Google Imagen 3 (REST) rendered {output_path.name} successfully!")
+                print(f"[IMAGE-ENGINE] [TIER-1] Google Imagen 3 (REST) rendered {output_path.name} successfully!")
                 try:
                     from story_pipeline.telegram_notifier import RUN_TRACKER
                     RUN_TRACKER.set_model_used("Visuals", "Google Imagen 3 (imagen-3.0-generate-002)")
-                except Exception as _exc:
-                    log_recoverable_error("story_pipeline/hd_image_engine.py:222", _exc)
+                except Exception:
+                    pass
                 return True
     except Exception as e:
         err_s = str(e).lower()
         if any(k in err_s for k in ["404", "not_found", "403", "permission", "quota", "resource_exhausted", "enterprise"]):
-            log_print(f"[IMAGE-ENGINE] [TIER-1 Notice] Imagen 3 unavailable on current tier ({err_s[:80]}). Disabling for this run.")
+            print(f"[IMAGE-ENGINE] [TIER-1 Notice] Imagen 3 unavailable on current tier ({err_s[:80]}). Disabling for this run.")
             GOOGLE_IMAGEN_ACTIVE = False
         else:
-            log_print(f"[IMAGE-ENGINE] [TIER-1 Notice] Imagen 3 note ({str(e)[:90]})")
+            print(f"[IMAGE-ENGINE] [TIER-1 Notice] Imagen 3 note ({str(e)[:90]})")
         try:
             from story_pipeline.telegram_notifier import RUN_TRACKER
             RUN_TRACKER.record_model_failure("Google Imagen 3", f"{str(e)[:60]}")
-        except Exception as _exc:
-            log_recoverable_error("story_pipeline/hd_image_engine.py:235", _exc)
+        except Exception:
+            pass
     return False
 
 
@@ -251,7 +250,7 @@ def generate_replicate_flux(prompt: str, output_path: Path, seed: int = 42) -> b
 
     try:
         import replicate
-        log_print(f"[IMAGE-ENGINE] [TIER-2: Replicate FLUX.1] Requesting: '{prompt[:45]}...'")
+        print(f"[IMAGE-ENGINE] [TIER-2: Replicate FLUX.1] Requesting: '{prompt[:45]}...'")
         client = replicate.Client(api_token=rep_token)
         clean_p = sanitize_for_ai_filter(prompt)
 
@@ -284,25 +283,25 @@ def generate_replicate_flux(prompt: str, output_path: Path, seed: int = 42) -> b
                 im_std.save(output_path, "JPEG", quality=95)
             temp_raw.unlink(missing_ok=True)
             if output_path.exists() and output_path.stat().st_size > 25_000:
-                log_print(f"[IMAGE-ENGINE] [TIER-2] Replicate FLUX.1 rendered {output_path.name} successfully!")
+                print(f"[IMAGE-ENGINE] [TIER-2] Replicate FLUX.1 rendered {output_path.name} successfully!")
                 try:
                     from story_pipeline.telegram_notifier import RUN_TRACKER
                     RUN_TRACKER.set_model_used("Visuals", "Replicate FLUX.1-schnell")
-                except Exception as _exc:
-                    log_recoverable_error("story_pipeline/hd_image_engine.py:290", _exc)
+                except Exception:
+                    pass
                 return True
     except Exception as e:
         err_s = str(e).lower()
         if any(k in err_s for k in ["unauthorized", "quota", "credit", "payment", "402"]):
-            log_print(f"[IMAGE-ENGINE] [TIER-2 Notice] Replicate credits unavailable ({err_s[:70]}). Disabling.")
+            print(f"[IMAGE-ENGINE] [TIER-2 Notice] Replicate credits unavailable ({err_s[:70]}). Disabling.")
             REPLICATE_FLUX_ACTIVE = False
         else:
-            log_print(f"[IMAGE-ENGINE] [TIER-2 Notice] Replicate note ({str(e)[:90]})")
+            print(f"[IMAGE-ENGINE] [TIER-2 Notice] Replicate note ({str(e)[:90]})")
         try:
             from story_pipeline.telegram_notifier import RUN_TRACKER
             RUN_TRACKER.record_model_failure("Replicate FLUX.1", f"{str(e)[:60]}")
-        except Exception as _exc:
-            log_recoverable_error("story_pipeline/hd_image_engine.py:303", _exc)
+        except Exception:
+            pass
     return False
 
 
@@ -336,7 +335,7 @@ def generate_flux_hf_space(prompt: str, output_path: Path, seed: int = 42) -> bo
 
         for mode, tok in modes:
             try:
-                log_print(f"[IMAGE-ENGINE] [TIER-2: {space_name}] Mode: {mode}, Prompt: '{clean_p[:45]}...'")
+                print(f"[IMAGE-ENGINE] [TIER-2: {space_name}] Mode: {mode}, Prompt: '{clean_p[:45]}...'")
                 client = Client(space_name, token=tok, headers={"Authorization": f"Bearer {tok}"} if tok else None)
 
                 def _predict():
@@ -369,23 +368,23 @@ def generate_flux_hf_space(prompt: str, output_path: Path, seed: int = 42) -> bo
                         im_std = standardize_to_1080x1920(im.convert("RGB"))
                         im_std.save(output_path, "JPEG", quality=95)
                     if output_path.exists() and output_path.stat().st_size > 25_000:
-                        log_print(f"[IMAGE-ENGINE] [TIER-2] {space_name} ({mode}) rendered {output_path.name} successfully!")
+                        print(f"[IMAGE-ENGINE] [TIER-2] {space_name} ({mode}) rendered {output_path.name} successfully!")
                         try:
                             from story_pipeline.telegram_notifier import RUN_TRACKER
                             RUN_TRACKER.set_model_used("Visuals", f"HF {space_name}")
-                        except Exception as _exc:
-                            log_recoverable_error("story_pipeline/hd_image_engine.py:375", _exc)
+                        except Exception:
+                            pass
                         return True
             except Exception as e:
                 err_s = str(e).lower()
                 if "zerogpu" in err_s or "quota" in err_s:
-                    log_print(f"[IMAGE-ENGINE] [TIER-2 Notice] {space_name} ({mode}) ZeroGPU quota hit. Trying next...")
+                    print(f"[IMAGE-ENGINE] [TIER-2 Notice] {space_name} ({mode}) ZeroGPU quota hit. Trying next...")
                     continue
                 elif "content filter" in err_s:
-                    log_print(f"[IMAGE-ENGINE] [TIER-2 Notice] Content filter on {space_name}. Trying alternate space...")
+                    print(f"[IMAGE-ENGINE] [TIER-2 Notice] Content filter on {space_name}. Trying alternate space...")
                     break
                 else:
-                    log_print(f"[IMAGE-ENGINE] [TIER-2 Notice] {space_name} ({mode}) note: {str(e)[:90]}")
+                    print(f"[IMAGE-ENGINE] [TIER-2 Notice] {space_name} ({mode}) note: {str(e)[:90]}")
     HF_SPACES_ACTIVE = False
     return False
 
@@ -405,16 +404,16 @@ def get_sd_turbo_pipeline():
             import torch
             from diffusers import AutoPipelineForText2Image
 
-            log_print("[IMAGE-ENGINE] [TIER-3: Local SD-Turbo] Initializing single-step neural pipeline...")
+            print("[IMAGE-ENGINE] [TIER-3: Local SD-Turbo] Initializing single-step neural pipeline...")
             _SD_TURBO_PIPE = AutoPipelineForText2Image.from_pretrained(
                 "stabilityai/sd-turbo",
                 torch_dtype=torch.float32,
                 use_safetensors=True,
             )
-            log_print("[IMAGE-ENGINE] [TIER-3] SD-Turbo loaded into memory successfully!")
+            print("[IMAGE-ENGINE] [TIER-3] SD-Turbo loaded into memory successfully!")
             return _SD_TURBO_PIPE
         except Exception as e:
-            log_print(f"[IMAGE-ENGINE] [TIER-3 Notice] Local SD-Turbo initialization note ({str(e)[:90]}). Falling back...")
+            print(f"[IMAGE-ENGINE] [TIER-3 Notice] Local SD-Turbo initialization note ({str(e)[:90]}). Falling back...")
             return None
 
 
@@ -426,7 +425,7 @@ def generate_sd_turbo_local(prompt: str, output_path: Path, seed: int = 42) -> b
 
     try:
         import torch
-        log_print(f"[IMAGE-ENGINE] [TIER-3: Local SD-Turbo] Generating 1-step render: '{prompt[:45]}...'")
+        print(f"[IMAGE-ENGINE] [TIER-3: Local SD-Turbo] Generating 1-step render: '{prompt[:45]}...'")
         generator = torch.Generator(device="cpu").manual_seed(seed)
         clean_p = sanitize_for_ai_filter(prompt)
 
@@ -444,20 +443,20 @@ def generate_sd_turbo_local(prompt: str, output_path: Path, seed: int = 42) -> b
         im_std.save(output_path, "JPEG", quality=95)
 
         if output_path.exists() and output_path.stat().st_size > 25_000:
-            log_print(f"[IMAGE-ENGINE] [TIER-5] Local SD-Turbo rendered {output_path.name} successfully!")
+            print(f"[IMAGE-ENGINE] [TIER-5] Local SD-Turbo rendered {output_path.name} successfully!")
             try:
                 from story_pipeline.telegram_notifier import RUN_TRACKER
                 RUN_TRACKER.set_model_used("Visuals", "Local SD-Turbo (Single-Step CPU)")
-            except Exception as _exc:
-                log_recoverable_error("story_pipeline/hd_image_engine.py:450", _exc)
+            except Exception:
+                pass
             return True
     except Exception as e:
-        log_print(f"[IMAGE-ENGINE] [TIER-5 Notice] SD-Turbo generation error: {e}")
+        print(f"[IMAGE-ENGINE] [TIER-5 Notice] SD-Turbo generation error: {e}")
         try:
             from story_pipeline.telegram_notifier import RUN_TRACKER
             RUN_TRACKER.record_model_failure("Local SD-Turbo", f"{str(e)[:60]}")
-        except Exception as _exc:
-            log_recoverable_error("story_pipeline/hd_image_engine.py:458", _exc)
+        except Exception:
+            pass
     return False
 
 
@@ -475,7 +474,7 @@ def generate_pollinations_clean(prompt: str, output_path: Path, seed: int = 42) 
             clean_p = urllib.parse.quote(prompt[:p_len])
             model_param = "&model=flux" if attempt == 1 else ""
             url = f"https://image.pollinations.ai/prompt/{clean_p}?width=576&height=1024{model_param}&seed={seed}"
-            log_print(f"[IMAGE-ENGINE] [TIER-1: Pollinations FLUX] Fetching (attempt {attempt}/2): '{prompt[:45]}...'")
+            print(f"[IMAGE-ENGINE] [TIER-1: Pollinations FLUX] Fetching (attempt {attempt}/2): '{prompt[:45]}...'")
 
             headers = {
                 "User-Agent": random.choice(user_agents),
@@ -495,15 +494,15 @@ def generate_pollinations_clean(prompt: str, output_path: Path, seed: int = 42) 
                         try:
                             from story_pipeline.telegram_notifier import RUN_TRACKER
                             RUN_TRACKER.set_model_used("Visuals", "Pollinations FLUX")
-                        except Exception as _exc:
-                            log_recoverable_error("story_pipeline/hd_image_engine.py:497", _exc)
+                        except Exception:
+                            pass
                         return True
         except Exception as e:
             err_str = str(e)
             if "402" in err_str or "payment" in err_str.lower():
-                log_print(f"[IMAGE-ENGINE] [Pollinations Notice] Free IP rate limit hit ({err_str[:60]}). Falling over to next tier...")
+                print(f"[IMAGE-ENGINE] [Pollinations Notice] Free IP rate limit hit ({err_str[:60]}). Falling over to next tier...")
                 break
-            log_print(f"[IMAGE-ENGINE] [Pollinations Notice] Attempt {attempt}/2 ({err_str[:70]}), retrying...")
+            print(f"[IMAGE-ENGINE] [Pollinations Notice] Attempt {attempt}/2 ({err_str[:70]}), retrying...")
             time.sleep(1.0 * attempt)
     return False
 
@@ -547,14 +546,14 @@ def _process_single_scene_image(beat: dict, episode_num: int) -> dict:
     if out_file.exists() and out_file.stat().st_size > 25_000:
         try:
             metrics = audit_single_visual_asset(out_file, prompt=prompt, beat_title=beat_title)
-            log_print(
+            print(
                 f"[AUDITOR] [GATE-2] Scene #{b_num} Image Reused & Certified: {out_file.name} "
                 f"(Quality: {metrics['quality']}, Clarity: {metrics['clarity']})"
             )
             beat["image_url"] = f"images/{out_file.name}"
             return beat
-        except Exception as _exc:
-            log_recoverable_error("story_pipeline/hd_image_engine.py:555", _exc)
+        except Exception:
+            pass
 
     beat_certified = False
     for attempt in range(1, 4):
@@ -562,18 +561,18 @@ def _process_single_scene_image(beat: dict, episode_num: int) -> dict:
             generate_hd_image(prompt, out_file, seed=seed + attempt * 31, beat_num=b_num, style_hint=style_hint)
             metrics = audit_single_visual_asset(out_file, prompt=prompt, beat_title=beat_title)
 
-            log_print(
+            print(
                 f"[AUDITOR] [GATE-2] Scene #{b_num} Image Certified: {out_file.name} "
                 f"(Content: PASS, Quality: {metrics['quality']}, Clarity: {metrics['clarity']}, Relation: PASS)"
             )
             beat_certified = True
             break
         except QualityAuditError as q_err:
-            log_print(f"[AUDITOR] [GATE-2 Rejection] Scene #{b_num} attempt {attempt}/3 rejected: {q_err}")
+            print(f"[AUDITOR] [GATE-2 Rejection] Scene #{b_num} attempt {attempt}/3 rejected: {q_err}")
             out_file.unlink(missing_ok=True)
             prompt += ", extreme sharp edge definition, high-contrast micro-textures, ray tracing, Unreal Engine 5 render, 8k resolution, octane render"
         except Exception as gen_err:
-            log_print(f"⚠️ [Image Engine Error] Scene #{b_num} generation attempt {attempt}/3 error: {gen_err}")
+            print(f"⚠️ [Image Engine Error] Scene #{b_num} generation attempt {attempt}/3 error: {gen_err}")
             if attempt == 3:
                 raise
 
@@ -590,13 +589,13 @@ def _process_single_scene_image(beat: dict, episode_num: int) -> dict:
 def generate_all_beat_images(beats: list[dict], episode_num: int) -> list[dict]:
     """Generates enhanced visuals for all scenes/beats concurrently with active quality auditing."""
     PUBLIC_IMAGES_DIR.mkdir(parents=True, exist_ok=True)
-    log_print(f"\n🎨 [Image Engine] Batch-generating {len(beats)} rapid-cut scene visuals (2 paced workers)...")
+    print(f"\n🎨 [Image Engine] Batch-generating {len(beats)} rapid-cut scene visuals (2 paced workers)...")
 
     # Pre-warm SD-Turbo neural pipeline synchronously once to eliminate multi-thread initialization collisions
     try:
         get_sd_turbo_pipeline()
-    except Exception as _exc:
-        log_recoverable_error("story_pipeline/hd_image_engine.py:597", _exc)
+    except Exception:
+        pass
 
     # Use 2 paced workers to guarantee zero rate-limiting and thread safety
     max_workers = min(2, len(beats))
@@ -609,6 +608,6 @@ def generate_all_beat_images(beats: list[dict], episode_num: int) -> list[dict]:
         for future in concurrent.futures.as_completed(futures):
             res_beat = future.result()
             sc_num = res_beat.get("scene_number") or res_beat.get("beat_number")
-            log_print(f"  ✅ Scene {sc_num}/{len(beats)} visual ready -> {res_beat['image_url']}")
+            print(f"  ✅ Scene {sc_num}/{len(beats)} visual ready -> {res_beat['image_url']}")
 
     return beats

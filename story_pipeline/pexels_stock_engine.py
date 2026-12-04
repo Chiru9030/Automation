@@ -3,7 +3,6 @@ Pexels Free Stock Video & B-Roll Integration Engine.
 Fetches high-definition vertical (9:16) stock video clips via the free Pexels API (200 req/hr, 20,000 req/mo).
 Provides real cinematic motion for opening hooks and rapid cuts (2-4 seconds).
 """
-from story_pipeline.structured_log import log_print
 
 import os
 import json
@@ -58,9 +57,9 @@ def fetch_pexels_vertical_video(query: str, min_duration: int = 3, target_path: 
         out_path = target_path or (STOCK_CACHE_DIR / f"pexels_{abs(hash(query)) % 100000}.mp4")
         urllib.request.urlretrieve(best_file_url, str(out_path))
         if out_path.exists() and out_path.stat().st_size > 50_000:
-            log_print(f"🎬 [Pexels Engine] Downloaded vertical B-roll: {out_path.name} for '{query}'")
+            print(f"🎬 [Pexels Engine] Downloaded vertical B-roll: {out_path.name} for '{query}'")
             return out_path
     except Exception as e:
-        log_print(f"Notice: Pexels stock video lookup skipped ({e})")
+        print(f"Notice: Pexels stock video lookup skipped ({e})")
 
     return None

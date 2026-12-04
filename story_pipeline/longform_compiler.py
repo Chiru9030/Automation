@@ -6,7 +6,6 @@ Aggregates past Shorts episodes into 15–30 minute horizontal (1920x1080 16:9) 
 - Generates YouTube Description with exact clickable chapter timestamps (00:00, 00:58, 01:56...)
 Unlocks long-form YouTube recommendations, mid-roll ads, and 10x higher AdSense monetization.
 """
-from story_pipeline.structured_log import log_print
 
 import json
 import os
@@ -34,11 +33,11 @@ def compile_longform_documentary(min_episodes: int = 5, custom_title: str = "Dee
     """
     ep_files = find_available_episode_mp4s()
     if len(ep_files) < min_episodes:
-        log_print(f"ℹ️ [Longform Compiler] Need at least {min_episodes} episodes to compile long-form (found {len(ep_files)}).")
+        print(f"ℹ️ [Longform Compiler] Need at least {min_episodes} episodes to compile long-form (found {len(ep_files)}).")
         return None
 
     target_eps = ep_files[-min_episodes:]
-    log_print(f"🎬 [Longform Compiler] Compiling {len(target_eps)} episodes into 16:9 master documentary...")
+    print(f"🎬 [Longform Compiler] Compiling {len(target_eps)} episodes into 16:9 master documentary...")
 
     # Build concat file list
     concat_list_path = OUTPUT_DIR / "longform_concat.txt"
@@ -116,6 +115,6 @@ def compile_longform_documentary(min_episodes: int = 5, custom_title: str = "Dee
     temp_16_9_dir.rmdir()
     concat_list_path.unlink(missing_ok=True)
 
-    log_print(f"🎬 [Longform Compiler] Master 16:9 Documentary Exported: {master_out.name} ({master_out.stat().st_size // (1024*1024)} MB)")
-    log_print(f"📝 YouTube Chapters saved to: {desc_path.name}")
+    print(f"🎬 [Longform Compiler] Master 16:9 Documentary Exported: {master_out.name} ({master_out.stat().st_size // (1024*1024)} MB)")
+    print(f"📝 YouTube Chapters saved to: {desc_path.name}")
     return master_out

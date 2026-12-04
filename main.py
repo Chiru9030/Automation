@@ -1,4 +1,3 @@
-from story_pipeline.structured_log import log_print
 import asyncio
 import os
 import sys
@@ -51,7 +50,7 @@ def upload_to_youtube(
         credentials = Credentials.from_authorized_user_file(str(token_path))
         youtube = build("youtube", "v3", credentials=credentials)
     except Exception as e_cred:
-        log_print(f"\n⚠️ [YouTube Auth Error] Failed to initialize credentials: {e_cred}")
+        print(f"\n⚠️ [YouTube Auth Error] Failed to initialize credentials: {e_cred}")
         return f"[AUTH_EXPIRED] Invalid or expired YouTube credentials ({e_cred}). Please refresh via generate_tokens.py."
 
     chosen_privacy = privacy_status or os.getenv("YOUTUBE_PRIVACY_STATUS", "public")
@@ -82,20 +81,20 @@ def upload_to_youtube(
     except Exception as e_upload:
         err_str = str(e_upload).lower()
         if "uploadlimitexceeded" in err_str:
-            log_print("\n⚠️ [YouTube 24h Quota Exceeded] Daily upload limit reached on channel account.")
+            print("\n⚠️ [YouTube 24h Quota Exceeded] Daily upload limit reached on channel account.")
             return "[QUOTA_EXCEEDED] Daily YouTube upload quota reached (uploadLimitExceeded). Video is certified & preserved in artifacts."
         if any(k in err_str for k in ["invalid_grant", "expired", "revoked", "refresherror"]):
-            log_print(f"\n⚠️ [YouTube Token Expired] OAuth token expired or revoked ({e_upload}).")
+            print(f"\n⚠️ [YouTube Token Expired] OAuth token expired or revoked ({e_upload}).")
             return f"[AUTH_EXPIRED] YouTube OAuth refresh token expired: {e_upload}"
         if publish_at and ("invalidprivacystatus" in err_str or "unauthorizedschedule" in err_str):
-            log_print(f"⚠️ Notice: Scheduled publishing rejected ({e_upload}), falling back to direct {chosen_privacy} upload...")
+            print(f"⚠️ Notice: Scheduled publishing rejected ({e_upload}), falling back to direct {chosen_privacy} upload...")
             body["status"]["privacyStatus"] = chosen_privacy
             body["status"].pop("publishAt", None)
             request = youtube.videos().insert(part=",".join(body.keys()), body=body, media_body=media)
             response = request.execute()
             video_id = response.get("id")
         else:
-            log_print(f"\n⚠️ [YouTube Upload Error] {e_upload}")
+            print(f"\n⚠️ [YouTube Upload Error] {e_upload}")
             return f"[UPLOAD_FAILED] YouTube upload error: {e_upload}"
 
     # Set custom high-CTR thumbnail if provided
@@ -103,9 +102,9 @@ def upload_to_youtube(
         try:
             thumb_media = MediaFileUpload(str(thumbnail_path), mimetype="image/jpeg")
             youtube.thumbnails().set(videoId=video_id, media_body=thumb_media).execute()
-            log_print(f"📸 Custom High-CTR Thumbnail applied to YouTube Short: {Path(thumbnail_path).name}")
+            print(f"📸 Custom High-CTR Thumbnail applied to YouTube Short: {Path(thumbnail_path).name}")
         except Exception as e_thumb:
-            log_print(f"Notice: Custom thumbnail set note ({e_thumb})")
+            print(f"Notice: Custom thumbnail set note ({e_thumb})")
 
     # Post engagement booster comment
     if video_id:
@@ -122,9 +121,9 @@ def upload_to_youtube(
                 }
             }
             youtube.commentThreads().insert(part="snippet", body=comment_body).execute()
-            log_print(f"💬 Automatically posted engagement comment on YouTube Short: '{comm_text[:60]}...'")
+            print(f"💬 Automatically posted engagement comment on YouTube Short: '{comm_text[:60]}...'")
         except Exception as e_comm:
-            log_print(f"Notice: Auto-comment note ({e_comm})")
+            print(f"Notice: Auto-comment note ({e_comm})")
 
     return f"Successfully uploaded to YouTube! Video ID: {video_id} (Privacy: {chosen_privacy}, SyntheticMedia: True)"
 
@@ -170,9 +169,9 @@ Execute the following steps:
 
 
 async def main():
-    log_print("==================================================")
-    log_print(" Antigravity Autonomous Video Automation Pipeline ")
-    log_print("==================================================")
+    print("==================================================")
+    print(" Antigravity Autonomous Video Automation Pipeline ")
+    print("==================================================")
 
     skill_path = str(BASE_DIR / ".agents" / "skills" / "remotion-best-practices")
 
@@ -190,8 +189,8 @@ async def main():
 
     async with Agent(config=config) as agent:
         response = await agent.chat(pipeline_prompt)
-        log_print("\n=== Agent Execution Output ===")
-        log_print(await response.text())
+        print("\n=== Agent Execution Output ===")
+        print(await response.text())
 
 
 if __name__ == "__main__":

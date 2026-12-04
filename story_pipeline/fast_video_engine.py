@@ -7,7 +7,6 @@ Produces broadcast-quality 1080x1920 vertical videos in ~15-20 seconds with 0% C
 - Multi-track audio mix: Multi-speaker voiceovers + ducked background soundtrack + Foley SFX
 - Zero laptop freezing or fan noise.
 """
-from story_pipeline.structured_log import log_print, log_recoverable_error
 
 import os
 import subprocess
@@ -95,8 +94,8 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     try:
         from story_pipeline.hud_overlay_engine import append_hud_and_progress_to_ass
         append_hud_and_progress_to_ass(output_ass_path)
-    except Exception as _exc:
-        log_recoverable_error("story_pipeline/fast_video_engine.py:97", _exc)
+    except Exception:
+        pass
     return output_ass_path
 
 
@@ -107,7 +106,7 @@ def render_fast_story_video(script_data: dict, out_mp4: Path) -> Path:
     temp_dir = OUTPUT_DIR / "fast_render_tmp"
     temp_dir.mkdir(parents=True, exist_ok=True)
 
-    log_print(f"\n⚡ [Lightning Video Engine] Assembling {len(scenes)} cinematic rapid-cut scenes via native hardware acceleration...")
+    print(f"\n⚡ [Lightning Video Engine] Assembling {len(scenes)} cinematic rapid-cut scenes via native hardware acceleration...")
 
     # Step 1: Render or Retrieve AI Video Clip for each scene (with handle for smooth crossfades)
     clip_paths = []
@@ -121,7 +120,7 @@ def render_fast_story_video(script_data: dict, out_mp4: Path) -> Path:
         sc_for_clip["duration_in_frames"] = orig_frames + extra_frames
         generate_scene_video_clip(sc_for_clip, clip_p, beat_number=sc.get("beat_number", i + 1))
         clip_paths.append(clip_p)
-        log_print(f"  🎬 Scene {i+1}/{len(scenes)} clip ready ({orig_frames/30:.1f}s + {extra_frames/30:.1f}s handle)")
+        print(f"  🎬 Scene {i+1}/{len(scenes)} clip ready ({orig_frames/30:.1f}s + {extra_frames/30:.1f}s handle)")
 
     # Step 2: Smooth Crossfade Cuts via FFmpeg xfade (dissolve between scenes)
     visuals_only = temp_dir / "visuals_combined.mp4"
@@ -152,10 +151,10 @@ def render_fast_story_video(script_data: dict, out_mp4: Path) -> Path:
             str(visuals_only),
         ]
         try:
-            log_print(f"  🌊 [Lightning Video Engine] Applying smooth cinematic crossfade transitions across {len(clip_paths)} scenes...")
+            print(f"  🌊 [Lightning Video Engine] Applying smooth cinematic crossfade transitions across {len(clip_paths)} scenes...")
             subprocess.run(cmd_xfade, check=True, capture_output=True)
         except Exception as e_xfade:
-            log_print(f"⚠️ xfade notice ({e_xfade}), falling back to direct concat...")
+            print(f"⚠️ xfade notice ({e_xfade}), falling back to direct concat...")
             concat_list = temp_dir / "concat_list.txt"
             concat_list.write_text("\n".join(f"file '{p.resolve()}'" for p in clip_paths))
             cmd_concat = [
@@ -176,7 +175,7 @@ def render_fast_story_video(script_data: dict, out_mp4: Path) -> Path:
     banner = script_data.get("top_hook_banner") or ""
     r_opts = script_data.get("riddle_options") or (scenes[0].get("riddle_options") if scenes else None)
     compile_kinetic_subtitles(scenes, ass_path, episode_num=ep_num, top_hook_banner=banner, riddle_options=r_opts)
-    log_print(f"  ✨ Frame-Accurate discrete kinetic subtitles generated (Ep #{ep_num}, Banner: '{banner[:35]}'): {ass_path.name}")
+    print(f"  ✨ Frame-Accurate discrete kinetic subtitles generated (Ep #{ep_num}, Banner: '{banner[:35]}'): {ass_path.name}")
 
     # Step 4: Multi-Track Audio Mixing (Voiceovers + Ducked Music + SFX)
     audio_inputs = []
@@ -307,7 +306,7 @@ def render_fast_story_video(script_data: dict, out_mp4: Path) -> Path:
     audio_filter_graph = ";".join(filter_inputs)
 
     # Step 5: Final Composite (Visuals + Subtitles + Audio)
-    log_print("  🚀 Compositing final 1080x1920 video with libass subtitles & audio mix...")
+    print("  🚀 Compositing final 1080x1920 video with libass subtitles & audio mix...")
     encoder = "h264_videotoolbox" if os.uname().sysname == "Darwin" else "libx264"
     extra_enc = ["-b:v", "6M"] if encoder == "h264_videotoolbox" else ["-preset", "veryfast", "-crf", "24"]
 
@@ -334,7 +333,7 @@ def render_fast_story_video(script_data: dict, out_mp4: Path) -> Path:
     try:
         subprocess.run(cmd_final, check=True, capture_output=True)
     except subprocess.CalledProcessError:
-        log_print("⚠️ Notice: Switching final composite to libx264 ultrafast...")
+        print("⚠️ Notice: Switching final composite to libx264 ultrafast...")
         cmd_fallback = [
             "ffmpeg", "-y",
             "-i", str(visuals_only),
@@ -360,5 +359,5 @@ def render_fast_story_video(script_data: dict, out_mp4: Path) -> Path:
     visuals_only.unlink(missing_ok=True)
 
     elapsed = time.time() - t0
-    log_print(f"✅ [Lightning Video Engine] 60-second video rendered in {elapsed:.1f} seconds! -> {out_mp4.name}")
+    print(f"✅ [Lightning Video Engine] 60-second video rendered in {elapsed:.1f} seconds! -> {out_mp4.name}")
     return out_mp4

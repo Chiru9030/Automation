@@ -4,7 +4,6 @@ Transforms the 5 high-definition 1080x1920 3D scene renders into swipeable carou
 with viral typography, slide count pills (e.g., '1/5', '2/5'), and engagement callouts.
 Produces 5 individual slides ready for Instagram Carousel & TikTok Photo Mode.
 """
-from story_pipeline.structured_log import log_print, log_recoverable_error
 
 from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont
@@ -25,8 +24,7 @@ def get_carousel_font(size: int):
     ]:
         try:
             return ImageFont.truetype(path, size)
-        except Exception as _exc:
-            log_recoverable_error("story_pipeline/carousel_generator.py:27", _exc)
+        except Exception:
             continue
     return ImageFont.load_default()
 
@@ -121,5 +119,5 @@ def generate_swipeable_carousel(script_data: dict, episode_num: int) -> list[Pat
         img_final.save(flat_slide_path, "JPEG", quality=95)
         generated_slides.append(slide_path)
 
-    log_print(f"📸 [Carousel Generator] Rendered {len(generated_slides)} swipeable slides in {carousel_out_dir.name}/")
+    print(f"📸 [Carousel Generator] Rendered {len(generated_slides)} swipeable slides in {carousel_out_dir.name}/")
     return generated_slides

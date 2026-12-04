@@ -8,7 +8,6 @@ Rotates across 4 distinct visual presentation themes across episodes:
 
 Integrated cleanly into the ASS subtitle compositor so it renders with ZERO additional rendering passes or CPU strain.
 """
-from story_pipeline.structured_log import log_print
 
 from pathlib import Path
 
@@ -117,5 +116,5 @@ def append_hud_and_progress_to_ass(
 
     updated_text = text.strip() + "\n" + "\n".join(hud_events) + "\n"
     ass_path.write_text(updated_text, encoding="utf-8")
-    log_print(f"✨ [HUD Engine] Applied visual theme '{chosen_theme}' (Episode #{episode_num}) into {ass_path.name}")
+    print(f"✨ [HUD Engine] Applied visual theme '{chosen_theme}' (Episode #{episode_num}) into {ass_path.name}")
 

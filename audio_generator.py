@@ -4,7 +4,6 @@ Generates ambient/cinematic royalty-free background soundtracks
 using Python's standard 'wave' and 'struct' libraries (zero external dependencies).
 Supports 15s, 60s, or custom durations.
 """
-from story_pipeline.structured_log import log_print
 
 import math
 import struct
@@ -112,7 +111,7 @@ def generate_music_for_genre(genre: str, output_path: Path, duration: float = 60
         wf.setframerate(SAMPLE_RATE)
         wf.writeframes(frames)
 
-    log_print(f" Generated {duration}s soundtrack for genre '{genre}' -> {output_path}")
+    print(f" Generated {duration}s soundtrack for genre '{genre}' -> {output_path}")
     return output_path
 
 

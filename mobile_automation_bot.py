@@ -11,7 +11,6 @@ Available Mobile Commands:
   • /logs: Shows recent pipeline logs and auditor metrics.
   • /help: Displays mobile control guide.
 """
-from story_pipeline.structured_log import log_print, log_recoverable_error
 
 import json
 import os
@@ -61,7 +60,7 @@ def send_tg_message(text: str, reply_to: int | None = None) -> bool:
         with urllib.request.urlopen(req, timeout=15) as resp:
             return resp.status == 200
     except Exception as e:
-        log_print(f"⚠️ Telegram send error: {e}")
+        print(f"⚠️ Telegram send error: {e}")
         return False
 
 
@@ -76,8 +75,8 @@ def get_updates(offset: int = 0) -> list[dict]:
             data = json.loads(resp.read().decode("utf-8"))
             if data.get("ok"):
                 return data.get("result", [])
-    except Exception as _exc:
-        log_recoverable_error("mobile_automation_bot.py:78", _exc)
+    except Exception:
+        pass
     return []
 
 
@@ -87,8 +86,8 @@ def handle_status(message_id: int):
     if HISTORY_FILE.exists():
         try:
             history = json.loads(HISTORY_FILE.read_text(encoding="utf-8"))
-        except Exception as _exc:
-            log_recoverable_error("mobile_automation_bot.py:89", _exc)
+        except Exception:
+            pass
 
     ep_count = history.get("episode_count", 0)
     topics = history.get("generated_topics", [])
@@ -117,8 +116,8 @@ def handle_latest(message_id: int):
     if HISTORY_FILE.exists():
         try:
             history = json.loads(HISTORY_FILE.read_text(encoding="utf-8"))
-        except Exception as _exc:
-            log_recoverable_error("mobile_automation_bot.py:119", _exc)
+        except Exception:
+            pass
 
     ep_count = history.get("episode_count", 0)
     topics = history.get("generated_topics", [])
@@ -204,12 +203,12 @@ def trigger_github_cloud(topic: str | None, message_id: int):
 
 def start_mobile_listener():
     """Main polling loop listening for mobile texts."""
-    log_print("==================================================================")
-    log_print(" 📱 Mobile Telegram Command & Monitoring Bot Active")
-    log_print("==================================================================")
+    print("==================================================================")
+    print(" 📱 Mobile Telegram Command & Monitoring Bot Active")
+    print("==================================================================")
 
     if not BOT_TOKEN or not CHAT_ID:
-        log_print("🚨 TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID missing in .env!")
+        print("🚨 TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID missing in .env!")
         return
 
     send_tg_message(
@@ -235,7 +234,7 @@ def start_mobile_listener():
                 if not text:
                     continue
 
-                log_print(f"📩 Mobile Command Received: '{text}'")
+                print(f"📩 Mobile Command Received: '{text}'")
 
                 if text in ["/start", "/help"]:
                     help_text = (
@@ -265,7 +264,7 @@ def start_mobile_listener():
                     threading.Thread(target=execute_pipeline_task, args=(text, message_id)).start()
 
         except Exception as e:
-            log_print(f"Polling error: {e}")
+            print(f"Polling error: {e}")
             time.sleep(3)
 
         time.sleep(1)
