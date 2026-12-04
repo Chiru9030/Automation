@@ -1,0 +1,658 @@
+"""
+story_pipeline/text_to_video_engine.py
+────────────────────────────────────────
+Stage 5: Unified Image-to-Video (I2V) & Direct Text-to-Video (T2V) Engine.
+
+Supports BOTH production modes cleanly:
+  1. I2V Mode (default — highest visual continuity, zero character drift):
+     Takes Gate-2 audited 1080x1920 scene image -> animates via:
+       - Tier 1: Google Veo 2 / 3.1 (if VEO_API_KEY / billed GEMINI_API_KEY enabled)
+       - Tier 2: Kling AI / Wan 2.2 via Fal.ai (if FAL_KEY configured)
+       - Tier 3: Hugging Face ZeroGPU Image-to-Video (FREE with HF_TOKEN):
+           * Lightricks/ltx-video-distilled (/image_to_video) — ~18s, crisp 9:16 30fps
+           * prashant-AI-ML/Wan-2.2-pro-Superb (/generate_video, last_image=None) — Wan 2.2 14B
+           * Saravutw/WAN2.2_I2V_LIGHTNING_4-8step_custom (/generate_video)
+           * DeepRat/LTX-Video-ZeroGPU-Optimized (/image_to_video)
+       - Tier 4: NVIDIA NIM Cosmos / Pollinations Video (if configured/funded)
+       - Tier 5: Local 2.5D Cinematic Parallax Synthesis (zero-failure guaranteed fallback)
+  2. T2V Mode (VIDEO_GENERATION_MODE="t2v" or SKIP_IMAGE_GENERATION="true"):
+     Generates motion clips directly from scene video_prompt via Veo -> Fal -> LTX-Video T2V -> Parallax.
+
+Critical Quality Guarantees:
+- Every AI-generated clip is verified for REAL inter-frame motion (mean pixel diff >= 3.0)
+  BEFORE acceptance; static/glitchy outputs are rejected and retried on the next tier.
+- Shorter AI clips (e.g. 3.0s) are smoothly extended to EXACT target scene duration + 0.5s
+  crossfade handle using forward + seamlessly reversed boomerang concatenation + sharpening,
+  eliminating frozen tail frames and maintaining 100% audio-subtitle frame sync.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import ssl
+import subprocess
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+from typing import Optional
+
+from prompts.video_prompts import (
+    CAMERA_MOTION_MAP,
+    VIDEO_MASTER_SUFFIX,
+    VIDEO_NEGATIVE_PROMPT,
+    SCENE_DURATION_TARGETS,
+    DEFAULT_SCENE_DURATION,
+)
+from story_pipeline.structured_log import log_print, log_recoverable_error
+
+try:
+    import certifi
+    _SSL_CONTEXT = ssl.create_default_context(cafile=certifi.where())
+except ImportError as exc:
+    log_recoverable_error("text_to_video_engine.certifi", exc)
+    _SSL_CONTEXT = ssl.create_default_context()
+
+try:
+    from PIL import Image, ImageChops, ImageStat
+    PIL_AVAILABLE = True
+except ImportError as exc:
+    log_recoverable_error("text_to_video_engine.pil", exc)
+    Image = None
+    ImageChops = None
+    ImageStat = None
+    PIL_AVAILABLE = False
+
+BASE_DIR = Path(__file__).resolve().parent.parent
+PUBLIC_DIR = BASE_DIR / "video-app" / "public"
+GENERATED_VIDEOS_DIR = PUBLIC_DIR / "generated_videos"
+GENERATED_VIDEOS_DIR.mkdir(parents=True, exist_ok=True)
+
+# Global circuit breakers per pipeline execution
+_CIRCUIT = {
+    "veo": True,
+    "fal": True,
+    "ltx_i2v": True,
+    "wan22_i2v": True,
+    "ltx_backup": True,
+    "cosmos": True,
+    "pollinations": True,
+}
+
+HEADERS_JSON = {
+    "Content-Type": "application/json",
+    "User-Agent": "AutonomousShortsPipeline/2.0",
+}
+
+
+def _clean_secret(name: str) -> str:
+    return (os.getenv(name) or "").strip().strip("'").strip('"')
+
+
+def _build_video_prompt(scene: dict) -> str:
+    base = (
+        scene.get("video_prompt")
+        or scene.get("visual_prompt")
+        or f"{scene.get('narration', '')[:110]}, cinematic scene"
+    )
+    motion = scene.get("camera_motion", "smooth-zoom-in")
+    cam_desc = CAMERA_MOTION_MAP.get(motion, CAMERA_MOTION_MAP["smooth-zoom-in"])
+    return f"{base.rstrip('.')}, {cam_desc}, {VIDEO_MASTER_SUFFIX}"
+
+
+def _probe_duration(video_path: Path) -> float:
+    try:
+        cmd = [
+            "ffprobe", "-v", "quiet", "-print_format", "json",
+            "-show_format", str(video_path),
+        ]
+        data = json.loads(subprocess.check_output(cmd, timeout=12).decode("utf-8"))
+        return float(data.get("format", {}).get("duration", 0.0))
+    except Exception as exc:
+        log_recoverable_error("text_to_video_engine.probe_duration", exc)
+        return 0.0
+
+
+def _verify_ai_motion(video_path: Path, min_diff: float = 3.0) -> bool:
+    """Rejects corrupt, blank, watermarked-frozen, or near-static AI video outputs."""
+    if not video_path.exists() or video_path.stat().st_size < 50_000:
+        return False
+    dur = _probe_duration(video_path)
+    if dur < 1.5:
+        return False
+
+    tmp_dir = video_path.parent / f"_motion_chk_{os.getpid()}"
+    tmp_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        subprocess.run(
+            [
+                "ffmpeg", "-y", "-i", str(video_path),
+                "-vf", "fps=1", "-frames:v", "4",
+                str(tmp_dir / "f%02d.jpg"),
+            ],
+            check=True,
+            capture_output=True,
+            timeout=15,
+        )
+        frames = sorted(tmp_dir.glob("*.jpg"))
+        if len(frames) < 2:
+            return False
+        diffs: list[float] = []
+        with Image.open(frames[0]) as f0_img:
+            f0 = f0_img.convert("L")
+            mean_lum = ImageStat.Stat(f0).mean[0]
+            if mean_lum < 4.0 or mean_lum > 251.0:
+                return False
+            for fp in frames[1:]:
+                with Image.open(fp) as fk_img:
+                    fk = fk_img.convert("L")
+                    diff_mean = ImageStat.Stat(ImageChops.difference(f0, fk)).mean[0]
+                    diffs.append(diff_mean)
+        peak_diff = max(diffs) if diffs else 0.0
+        if peak_diff < min_diff:
+            log_print(f"  ⚠️ [VideoEngine] Rejected low-motion AI clip ({video_path.name}, diff={peak_diff:.2f} < {min_diff})")
+            return False
+        return True
+    except Exception as exc:
+        log_recoverable_error("text_to_video_engine.verify_ai_motion", exc)
+        return False
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
+def _normalize_and_extend_to_duration(input_path: Path, output_path: Path, target_duration: float) -> bool:
+    """
+    Normalizes any raw AI video clip to exact 1080x1920, 30fps, yuv420p, and matches
+    target_duration smoothly (seamless ping-pong boomerang extension if source is shorter,
+    with zero frozen tail frames and no hard jump cuts).
+    """
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    src_dur = _probe_duration(input_path)
+    if src_dur <= 0.5:
+        return False
+
+    try:
+        # Scale + strip bottom 3% edge if small artifact exists, crop strict 9:16 1080x1920, mild crisp unsharp
+        vf_base = (
+            "crop=iw:trunc(ih*0.97/2)*2:0:0,"
+            "scale=1080:1920:force_original_aspect_ratio=increase:flags=lanczos,"
+            "crop=1080:1920,"
+            "unsharp=5:5:0.65:3:3:0.3,"
+            "fps=30,format=yuv420p"
+        )
+
+        if src_dur >= target_duration - 0.15:
+            # Slow down fractionally if just slightly short, or trim cleanly
+            pts_factor = max(1.0, target_duration / src_dur)
+            cmd = [
+                "ffmpeg", "-y", "-i", str(input_path),
+                "-vf", f"{vf_base},setpts={pts_factor:.4f}*PTS",
+                "-t", f"{target_duration:.3f}",
+                "-c:v", "libx264", "-preset", "fast", "-crf", "21",
+                "-pix_fmt", "yuv420p", "-r", "30", "-an",
+                str(output_path),
+            ]
+        else:
+            # Create seamless boomerang cycle ([fwd][rev]) with subtle cinematic 1.15x slow-mo so motion flows naturally
+            slowed_filter = (
+                f"[0:v]{vf_base},setpts=1.18*PTS[base];"
+                f"[base]split[fwd][rev_src];"
+                f"[rev_src]reverse[rev];"
+                f"[fwd][rev]concat=n=2:v=1:a=0[pong]"
+            )
+            pong_path = output_path.with_suffix(".pong.mp4")
+            cmd_pong = [
+                "ffmpeg", "-y", "-i", str(input_path),
+                "-filter_complex", slowed_filter,
+                "-map", "[pong]",
+                "-c:v", "libx264", "-preset", "ultrafast", "-crf", "19",
+                "-pix_fmt", "yuv420p", "-r", "30", "-an",
+                str(pong_path),
+            ]
+            subprocess.run(cmd_pong, check=True, capture_output=True, timeout=60)
+            pong_dur = _probe_duration(pong_path)
+            if pong_dur <= 0.5:
+                pong_path.unlink(missing_ok=True)
+                return False
+
+            cmd = [
+                "ffmpeg", "-y",
+                "-stream_loop", "-1", "-i", str(pong_path),
+                "-t", f"{target_duration:.3f}",
+                "-c:v", "libx264", "-preset", "fast", "-crf", "21",
+                "-pix_fmt", "yuv420p", "-r", "30", "-an",
+                str(output_path),
+            ]
+            subprocess.run(cmd, check=True, capture_output=True, timeout=60)
+            pong_path.unlink(missing_ok=True)
+            actual = _probe_duration(output_path)
+            return output_path.exists() and output_path.stat().st_size > 50_000 and actual >= (target_duration - 0.25)
+
+        subprocess.run(cmd, check=True, capture_output=True, timeout=60)
+        actual = _probe_duration(output_path)
+        return output_path.exists() and output_path.stat().st_size > 50_000 and actual >= (target_duration - 0.25)
+    except Exception as exc:
+        log_print(f"  ⚠️ [VideoEngine] Normalize/extend failed: {exc}")
+        return False
+
+
+def _save_and_validate_ai_clip(raw_clip: Path, output_path: Path, target_duration: float, tag: str) -> bool:
+    if not raw_clip.exists():
+        return False
+    if not _verify_ai_motion(raw_clip, min_diff=3.0):
+        return False
+    ok = _normalize_and_extend_to_duration(raw_clip, output_path, target_duration)
+    if ok:
+        log_print(f"  ✅ [VideoEngine] {tag} certified clip saved ({target_duration:.2f}s): {output_path.name}")
+    return ok
+
+
+# ─── TIER 1: GOOGLE VEO 2 / 3.1 (I2V / T2V) ──────────────────────────────────
+def _try_google_veo(prompt: str, img_path: Optional[Path], target_duration: float, output_path: Path) -> bool:
+    if not _CIRCUIT["veo"]:
+        return False
+    api_key = _clean_secret("VEO_API_KEY") or _clean_secret("GEMINI_API_KEY")
+    if not api_key:
+        return False
+
+    try:
+        from google import genai
+        from google.genai import types
+
+        client = genai.Client(api_key=api_key, http_options=types.HttpOptions(timeout=30000))
+        for veo_model in ["veo-3.1-fast-generate-001", "veo-2.0-generate-001"]:
+            try:
+                log_print(f"  🌟 [VideoEngine] Trying Google {veo_model}...")
+                kwargs: dict = {
+                    "model": veo_model,
+                    "prompt": prompt[:480],
+                    "config": types.GenerateVideosConfig(aspect_ratio="9:16"),
+                }
+                if img_path and img_path.exists():
+                    kwargs["image"] = types.Image.from_file(location=str(img_path))
+                op = client.models.generate_videos(**kwargs)
+                for _ in range(18):
+                    if op.done:
+                        break
+                    time.sleep(5)
+                    op = client.operations.get(op)
+                if op.done and getattr(op.response, "generated_videos", None):
+                    tmp = output_path.with_suffix(".veo.mp4")
+                    gv = op.response.generated_videos[0]
+                    client.files.download(file=gv.video)
+                    gv.video.save(str(tmp))
+                    ok = _save_and_validate_ai_clip(tmp, output_path, target_duration, f"Google {veo_model}")
+                    tmp.unlink(missing_ok=True)
+                    if ok:
+                        return True
+            except Exception as exc:
+                s = str(exc).lower()
+                if any(k in s for k in ["404", "not found", "403", "401", "permission", "unsupported", "billing", "only supported in"]):
+                    log_print(f"  ⏭️ [VideoEngine] Google {veo_model} unavailable on key ({str(exc)[:90]})")
+                    if "veo-2" in veo_model:
+                        _CIRCUIT["veo"] = False
+                else:
+                    log_print(f"  ⚠️ [VideoEngine] Google {veo_model} error: {str(exc)[:100]}")
+    except Exception as exc:
+        log_recoverable_error("text_to_video_engine.veo", exc)
+        _CIRCUIT["veo"] = False
+    return False
+
+
+# ─── TIER 2: FAL.AI KLING / WAN 2.2 (I2V / T2V) ───────────────────────────────
+def _try_fal_video(prompt: str, img_path: Optional[Path], target_duration: float, output_path: Path) -> bool:
+    fal_key = _clean_secret("FAL_KEY")
+    if not _CIRCUIT["fal"] or not fal_key:
+        return False
+
+    try:
+        endpoint = "fal-ai/wan/v2.2-a14b/image-to-video" if (img_path and img_path.exists()) else "fal-ai/wan-t2v"
+        url = f"https://queue.fal.run/{endpoint}"
+        body: dict = {
+            "prompt": prompt[:500],
+            "negative_prompt": VIDEO_NEGATIVE_PROMPT,
+            "aspect_ratio": "9:16",
+        }
+        if img_path and img_path.exists():
+            import base64
+            b64 = base64.b64encode(img_path.read_bytes()).decode("ascii")
+            body["image_url"] = f"data:image/jpeg;base64,{b64}"
+
+        req = urllib.request.Request(
+            url,
+            data=json.dumps(body).encode("utf-8"),
+            headers={**HEADERS_JSON, "Authorization": f"Key {fal_key}"},
+        )
+        with urllib.request.urlopen(req, timeout=20, context=_SSL_CONTEXT) as resp:
+            qdata = json.loads(resp.read().decode("utf-8"))
+        req_id = qdata.get("request_id")
+        if not req_id:
+            return False
+
+        status_url = f"https://queue.fal.run/{endpoint}/requests/{req_id}/status"
+        for _ in range(20):
+            time.sleep(5)
+            s_req = urllib.request.Request(status_url, headers={"Authorization": f"Key {fal_key}"})
+            with urllib.request.urlopen(s_req, timeout=10, context=_SSL_CONTEXT) as sr:
+                s_data = json.loads(sr.read().decode("utf-8"))
+            st = s_data.get("status")
+            if st == "COMPLETED":
+                res_req = urllib.request.Request(
+                    f"https://queue.fal.run/{endpoint}/requests/{req_id}",
+                    headers={"Authorization": f"Key {fal_key}"},
+                )
+                with urllib.request.urlopen(res_req, timeout=12, context=_SSL_CONTEXT) as rr:
+                    res = json.loads(rr.read().decode("utf-8"))
+                v_url = (res.get("video") or {}).get("url") or res.get("video_url")
+                if v_url:
+                    tmp = output_path.with_suffix(".fal.mp4")
+                    with urllib.request.urlopen(urllib.request.Request(v_url), timeout=35, context=_SSL_CONTEXT) as vr:
+                        tmp.write_bytes(vr.read())
+                    ok = _save_and_validate_ai_clip(tmp, output_path, target_duration, f"Fal.ai ({endpoint})")
+                    tmp.unlink(missing_ok=True)
+                    if ok:
+                        return True
+            elif st in ("FAILED", "CANCELLED"):
+                break
+    except Exception as exc:
+        if any(k in str(exc).lower() for k in ("401", "402", "403", "payment", "credit")):
+            _CIRCUIT["fal"] = False
+        log_print(f"  ⚠️ [VideoEngine] Fal.ai video note: {str(exc)[:110]}")
+    return False
+
+
+# ─── TIER 3A: HUGGING FACE ZEROGPU LTX-VIDEO DISTILLED (I2V & T2V) ────────────
+def _try_ltx_gradio(
+    prompt: str,
+    img_path: Optional[Path],
+    target_duration: float,
+    output_path: Path,
+    space_id: str = "Lightricks/ltx-video-distilled",
+    circuit_key: str = "ltx_i2v",
+) -> bool:
+    if not _CIRCUIT.get(circuit_key, True):
+        return False
+
+    hf_token = _clean_secret("HF_TOKEN") or None
+    try:
+        from gradio_client import Client, handle_file
+
+        is_i2v = img_path is not None and img_path.exists()
+        mode = "image-to-video" if is_i2v else "text-to-video"
+        api_name = "/image_to_video" if is_i2v else "/text_to_video"
+        log_print(f"  🎬 [VideoEngine] Trying {space_id} ({mode})...")
+
+        client = Client(space_id, token=hf_token, verbose=False)
+        res = client.predict(
+            prompt=prompt[:450],
+            negative_prompt=VIDEO_NEGATIVE_PROMPT,
+            input_image_filepath=handle_file(str(img_path)) if is_i2v else None,
+            input_video_filepath=None,
+            height_ui=832,
+            width_ui=480,
+            mode=mode,
+            duration_ui=3,
+            ui_frames_to_use=9,
+            seed_ui=int(time.time()) % 100000,
+            randomize_seed=True,
+            ui_guidance_scale=1,
+            improve_texture_flag=True,
+            api_name=api_name,
+        )
+        v_obj = res[0] if isinstance(res, (tuple, list)) else res
+        v_path = v_obj.get("video") if isinstance(v_obj, dict) else v_obj
+        if v_path and Path(str(v_path)).exists():
+            ok = _save_and_validate_ai_clip(Path(str(v_path)), output_path, target_duration, f"LTX-Video ({mode})")
+            if ok:
+                return True
+    except Exception as exc:
+        err = str(exc).lower()
+        log_print(f"  ⚠️ [VideoEngine] {space_id} note: {str(exc)[:140]}")
+        if any(k in err for k in ("zerogpu", "quota", "maximum allowed", "exceeded", "401", "403", "paused", "runtimeerror")):
+            _CIRCUIT[circuit_key] = False
+    return False
+
+
+# ─── TIER 3B: HUGGING FACE ZEROGPU WAN 2.2 14B LIGHTNING (I2V) ────────────────
+def _try_wan22_i2v_gradio(prompt: str, img_path: Optional[Path], target_duration: float, output_path: Path) -> bool:
+    if not _CIRCUIT["wan22_i2v"] or not img_path or not img_path.exists():
+        return False
+
+    hf_token = _clean_secret("HF_TOKEN") or None
+    spaces = [
+        ("prashant-AI-ML/Wan-2.2-pro-Superb", 6, True),
+        ("Saravutw/WAN2.2_I2V_LIGHTNING_4-8step_custom", 4, False),
+    ]
+    from gradio_client import Client, handle_file
+
+    for space_id, steps, _unused in spaces:
+        try:
+            log_print(f"  🎬 [VideoEngine] Trying Wan 2.2 14B I2V ({space_id})...")
+            client = Client(space_id, token=hf_token, verbose=False)
+            res = client.predict(
+                input_image=handle_file(str(img_path)),
+                last_image=None,
+                prompt=prompt[:450],
+                steps=steps,
+                negative_prompt=VIDEO_NEGATIVE_PROMPT,
+                duration_seconds=3.5,
+                guidance_scale=1.0,
+                guidance_scale_2=1.0,
+                seed=int(time.time()) % 100000,
+                randomize_seed=True,
+                quality=5,
+                scheduler="UniPCMultistep",
+                flow_shift=3.0,
+                frame_multiplier=16,
+                safe_mode=False,
+                video_component=True,
+                api_name="/generate_video",
+            )
+            v_obj = res[0] if isinstance(res, (tuple, list)) else res
+            v_path = v_obj.get("video") if isinstance(v_obj, dict) else v_obj
+            if (not v_path or not Path(str(v_path)).exists()) and isinstance(res, (tuple, list)) and len(res) > 1:
+                v_path = res[1]
+            if v_path and Path(str(v_path)).exists():
+                ok = _save_and_validate_ai_clip(Path(str(v_path)), output_path, target_duration, f"Wan 2.2 I2V ({space_id})")
+                if ok:
+                    return True
+        except Exception as exc:
+            log_print(f"  ⚠️ [VideoEngine] {space_id} note: {str(exc)[:140]}")
+            if any(k in str(exc).lower() for k in ("zerogpu", "quota", "maximum allowed", "exceeded")):
+                _CIRCUIT["wan22_i2v"] = False
+                break
+    return False
+
+
+# ─── TIER 4: NVIDIA COSMOS NIM / POLLINATIONS VIDEO ──────────────────────────
+def _try_nvidia_cosmos(prompt: str, target_duration: float, output_path: Path) -> bool:
+    nv_key = _clean_secret("NVIDIA_API_KEY")
+    if not _CIRCUIT["cosmos"] or not nv_key:
+        return False
+    cosmos_url = os.getenv("NVIDIA_COSMOS_URL", "https://integrate.api.nvidia.com/v1/genai/nvidia/cosmos-1.0-diffusion-7b-text2world")
+    try:
+        log_print("  🎬 [VideoEngine] Trying NVIDIA NIM Cosmos...")
+        req = urllib.request.Request(
+            cosmos_url,
+            data=json.dumps({
+                "prompt": prompt[:500],
+                "negative_prompt": VIDEO_NEGATIVE_PROMPT,
+                "seed": int(time.time()) % 100000,
+                "guidance_scale": 7.0,
+            }).encode("utf-8"),
+            headers={**HEADERS_JSON, "Authorization": f"Bearer {nv_key}"},
+        )
+        with urllib.request.urlopen(req, timeout=45, context=_SSL_CONTEXT) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        b64_vid = data.get("b64_video") or data.get("video")
+        if b64_vid and isinstance(b64_vid, str):
+            import base64
+            tmp = output_path.with_suffix(".cosmos.mp4")
+            tmp.write_bytes(base64.b64decode(b64_vid))
+            ok = _save_and_validate_ai_clip(tmp, output_path, target_duration, "NVIDIA Cosmos")
+            tmp.unlink(missing_ok=True)
+            if ok:
+                return True
+    except Exception as exc:
+        log_print(f"  ⚠️ [VideoEngine] NVIDIA Cosmos unavailable: {str(exc)[:100]}")
+        _CIRCUIT["cosmos"] = False
+    return False
+
+
+# ─── TIER 5: LOCAL CINEMATIC 2.5D PARALLAX FALLBACK ──────────────────────────
+def _synthesize_parallax(scene: dict, img_path: Path, output_path: Path, duration: float) -> Path:
+    """
+    Generates a smooth 1080x1920 @ 30fps Ken Burns parallax motion clip from a static image.
+    Zero cloud dependencies, guaranteed non-frozen motion.
+    """
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    fps = 30
+    total_frames = max(30, int(round(duration * fps)))
+    beat = (scene.get("beat_number", 1) - 1) % 5 + 1
+
+    if beat == 1:
+        zoom_expr = f"zoompan=z='1.05+0.14*(on/{total_frames})':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={total_frames}:s=1080x1920:fps={fps}"
+    elif beat == 2:
+        zoom_expr = f"zoompan=z='1.15':x='(iw-ow)*(on/{total_frames})':y='ih/2-(ih/zoom/2)':d={total_frames}:s=1080x1920:fps={fps}"
+    elif beat == 3:
+        zoom_expr = f"zoompan=z='1.15':x='iw/2-(iw/zoom/2)':y='(ih-oh)*(1-on/{total_frames})':d={total_frames}:s=1080x1920:fps={fps}"
+    elif beat == 4:
+        zoom_expr = f"zoompan=z='1.22-0.12*(on/{total_frames})':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={total_frames}:s=1080x1920:fps={fps}"
+    else:
+        zoom_expr = f"zoompan=z='1.08+0.09*(on/{total_frames})':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={total_frames}:s=1080x1920:fps={fps}"
+
+    filter_complex = (
+        f"[0:v]scale=1920:3413:force_original_aspect_ratio=increase,crop=1920:3413,"
+        f"{zoom_expr},"
+        f"trim=start_frame=0:end_frame={total_frames},setpts=PTS-STARTPTS,"
+        f"eq=saturation=1.12:contrast=1.08:brightness=0.01,vignette=PI/5[outv]"
+    )
+    cmd = [
+        "ffmpeg", "-y",
+        "-loop", "1", "-i", str(img_path),
+        "-t", f"{duration:.3f}",
+        "-filter_complex", filter_complex,
+        "-map", "[outv]",
+        "-c:v", "libx264", "-preset", "ultrafast", "-crf", "21",
+        "-pix_fmt", "yuv420p", "-r", str(fps), "-an",
+        str(output_path),
+    ]
+    subprocess.run(cmd, check=True, capture_output=True, timeout=120)
+    return output_path
+
+
+def _resolve_fallback_image(beat: int) -> Path:
+    images_dir = PUBLIC_DIR / "images"
+    candidates = sorted(images_dir.glob("*.jpg")) + sorted(images_dir.glob("*.png"))
+    return candidates[beat % len(candidates)] if candidates else (images_dir / "placeholder.jpg")
+
+
+# ─── MAIN PUBLIC API ──────────────────────────────────────────────────────────
+def generate_scene_video(
+    scene: dict,
+    output_path: Path,
+    img_path: Optional[Path] = None,
+    prefer_ai_video: bool = True,
+    video_mode: str = "i2v",
+    extra_handle_sec: float = 0.0,
+) -> tuple[Path, str]:
+    """
+    Generates one vertical 1080x1920 @ 30fps video clip matched to exact scene duration + crossfade handle.
+    Returns (clip_path, engine_used_tag) where engine_used_tag is 'i2v' | 't2v' | 'parallax'.
+    """
+    output_path = Path(output_path)
+    beat = scene.get("beat_number", scene.get("scene_number", 1))
+    base_dur = float(
+        (scene.get("duration_in_frames", 0) / 30.0)
+        or scene.get("duration_seconds")
+        or SCENE_DURATION_TARGETS.get(beat, DEFAULT_SCENE_DURATION)
+    )
+    base_dur = max(3.5, min(base_dur, 14.0))
+    target_duration = base_dur + max(0.0, extra_handle_sec)
+
+    # Reuse if exact duration already exists
+    if output_path.exists() and output_path.stat().st_size > 50_000:
+        existing_dur = _probe_duration(output_path)
+        if abs(existing_dur - target_duration) <= 0.25 and _verify_ai_motion(output_path, min_diff=2.0):
+            return output_path, "cached"
+
+    prompt = _build_video_prompt(scene)
+    is_t2v = video_mode == "t2v" or img_path is None or not img_path.exists()
+    log_print(f"\n🎬 [VideoEngine] Scene {beat} ({'T2V' if is_t2v else 'I2V'}) — exact target {target_duration:.2f}s")
+    log_print(f"   Prompt: {prompt[:95]}...")
+
+    if prefer_ai_video:
+        src_img = None if is_t2v else img_path
+        if _try_google_veo(prompt, src_img, target_duration, output_path):
+            return output_path, ("t2v" if is_t2v else "i2v")
+        if _try_fal_video(prompt, src_img, target_duration, output_path):
+            return output_path, ("t2v" if is_t2v else "i2v")
+
+        if is_t2v:
+            if _try_ltx_gradio(prompt, None, target_duration, output_path, "Lightricks/ltx-video-distilled", "ltx_i2v"):
+                return output_path, "t2v"
+            if _try_nvidia_cosmos(prompt, target_duration, output_path):
+                return output_path, "t2v"
+        else:
+            # For consistent Image-to-Video, run Wan 2.2 14B first (zero hallucination fidelity) then LTX-Video I2V
+            if _try_wan22_i2v_gradio(prompt, img_path, target_duration, output_path):
+                return output_path, "i2v"
+            if _try_ltx_gradio(prompt, img_path, target_duration, output_path, "Lightricks/ltx-video-distilled", "ltx_i2v"):
+                return output_path, "i2v"
+            if _try_ltx_gradio(prompt, img_path, target_duration, output_path, "DeepRat/LTX-Video-ZeroGPU-Optimized", "ltx_backup"):
+                return output_path, "i2v"
+
+    # Guaranteed high-motion parallax fallback (requires an image on disk)
+    fb_img = img_path if (img_path and img_path.exists()) else _resolve_fallback_image(beat)
+    if not fb_img.exists():
+        raise RuntimeError(f"Scene {beat}: Cloud T2V failed and no fallback image exists at {fb_img}.")
+
+    log_print(f"  ⚡ [VideoEngine] Using local 2.5D cinematic parallax fallback ({target_duration:.2f}s)...")
+    _synthesize_parallax(scene, fb_img, output_path, target_duration)
+    return output_path, "parallax"
+
+
+def generate_all_scene_videos(
+    script_data: dict,
+    images_map: dict,
+    output_dir: Path,
+    prefer_ai_video: bool = True,
+    video_mode: str = "i2v",
+    crossfade_sec: float = 0.5,
+) -> tuple[dict[int, Path], dict[str, int]]:
+    """
+    Generates exact-duration video clips for all scenes (including +crossfade_sec handles
+    for scenes 0..N-2 so FFmpeg xfade stays 100% locked to voiceover & subtitle timeline).
+    Returns (videos_map, stats_dict).
+    """
+    output_dir = Path(output_dir)
+    output_dir.mkdir(parents=True, exist_ok=True)
+    scenes = script_data.get("scenes") or script_data.get("beats", [])
+    result: dict[int, Path] = {}
+    stats = {"i2v": 0, "t2v": 0, "parallax": 0, "cached": 0}
+
+    for idx, scene in enumerate(scenes):
+        beat = scene.get("beat_number", scene.get("scene_number", idx + 1))
+        out_path = output_dir / f"scene_video_{beat:02d}.mp4"
+        img_path = images_map.get(beat)
+        extra_handle = crossfade_sec if idx < len(scenes) - 1 else 0.0
+
+        clip, kind = generate_scene_video(
+            scene=scene,
+            output_path=out_path,
+            img_path=img_path,
+            prefer_ai_video=prefer_ai_video,
+            video_mode=video_mode,
+            extra_handle_sec=extra_handle,
+        )
+        result[beat] = clip
+        stats[kind] = stats.get(kind, 0) + 1
+
+    log_print(
+        f"\n📊 [VideoEngine] Generated {len(result)}/{len(scenes)} clips "
+        f"(I2V={stats['i2v']}, T2V={stats['t2v']}, Parallax={stats['parallax']}, Cached={stats['cached']})"
+    )
+    return result, stats

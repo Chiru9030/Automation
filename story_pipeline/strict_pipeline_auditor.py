@@ -13,14 +13,30 @@ Enforces strict quality bars:
 - Gate 5 (Pre-Flight): 5-point visual frame sampling, motion differential (0% frozen frames),
                        volume detect non-silence, 0% blank screens.
 """
+from story_pipeline.structured_log import log_print, log_recoverable_error
 
 import hashlib
 import json
 import math
 import os
+import ssl
 import subprocess
 from pathlib import Path
-from PIL import Image, ImageStat, ImageFilter
+
+try:
+    import certifi
+    _SSL_CONTEXT = ssl.create_default_context(cafile=certifi.where())
+except ImportError as exc:
+    log_recoverable_error("strict_pipeline_auditor.certifi", exc)
+    _SSL_CONTEXT = ssl.create_default_context()
+
+try:
+    from PIL import Image, ImageStat, ImageFilter
+except ImportError as exc:
+    log_recoverable_error("strict_pipeline_auditor.pil", exc)
+    Image = None
+    ImageStat = None
+    ImageFilter = None
 
 
 class QualityAuditError(Exception):
@@ -143,7 +159,7 @@ def audit_story_script(script_data: dict) -> bool:
                 f"Cinematography Rejection: Scene #{b_num} video_prompt lacks dynamic physical kinematics motion verbs. Found: '{vp[:60]}...'"
             )
 
-    print(f"[AUDITOR] [GATE-1] Story Script Approved ({len(beats)} rapid-cut scenes, {total_words} words, verified top hook banner, curiosity hook, character DNA, lens optics & physical kinematics).")
+    log_print(f"[AUDITOR] [GATE-1] Story Script Approved ({len(beats)} rapid-cut scenes, {total_words} words, verified top hook banner, curiosity hook, character DNA, lens optics & physical kinematics).")
     return True
 
 
@@ -155,7 +171,7 @@ def audit_scientific_factuality(script_data: dict) -> bool:
     """
     cat = (script_data.get("category") or "").lower()
     if any(k in cat for k in ["comedy", "skit", "satire", "parody", "relatable", "riddle", "paheli", "fable", "puzzle", "cartoon"]):
-        print("[AUDITOR] [GATE-6] Creative Skit/Riddle verified (scientific grounding check waived for creative riddle/parody).")
+        log_print("[AUDITOR] [GATE-6] Creative Skit/Riddle verified (scientific grounding check waived for creative riddle/parody).")
         return True
 
     beats = script_data.get("beats", [])
@@ -215,7 +231,7 @@ def audit_scientific_factuality(script_data: dict) -> bool:
             for attempt in range(1, 4):
                 try:
                     req = urllib.request.Request(url, data=payload, headers={"Content-Type": "application/json"})
-                    with urllib.request.urlopen(req, timeout=18) as resp:
+                    with urllib.request.urlopen(req, timeout=18, context=_SSL_CONTEXT) as resp:
                         g_res = json.loads(resp.read().decode("utf-8"))
                         candidate = g_res.get("candidates", [{}])[0]
                         ans = candidate.get("content", {}).get("parts", [{}])[0].get("text", "")
@@ -224,8 +240,8 @@ def audit_scientific_factuality(script_data: dict) -> bool:
                         chunks = grounding.get("groundingChunks", [])
                         sources = [c.get("web", {}).get("uri") for c in chunks if c.get("web", {}).get("uri")]
 
-                        print(f"🌐 [Gate 6: Grounding ({g_model})] Search Queries: {web_queries}")
-                        print(f"🌐 [Gate 6: Grounding ({g_model})] Citations ({len(sources)} found): {sources[:3]}")
+                        log_print(f"🌐 [Gate 6: Grounding ({g_model})] Search Queries: {web_queries}")
+                        log_print(f"🌐 [Gate 6: Grounding ({g_model})] Citations ({len(sources)} found): {sources[:3]}")
 
                         if ans.strip().upper().startswith("NO"):
                             raise QualityAuditError(f"Factuality Rejection: Grounded Fact-Checker debunked script claim: {ans[:150]}")
@@ -233,14 +249,14 @@ def audit_scientific_factuality(script_data: dict) -> bool:
                         if not sources and not web_queries:
                             raise QualityAuditError(f"Factuality Rejection: Grounding returned no external web sources for topic '{topic}'!")
 
-                        print(f"✅ [Gate 6: Grounded Verification] Scientifically verified with {len(sources)} live web sources using {g_model}.")
+                        log_print(f"✅ [Gate 6: Grounded Verification] Scientifically verified with {len(sources)} live web sources using {g_model}.")
                         grounded = True
                         break
                 except QualityAuditError:
                     raise
                 except Exception as e_ground:
                     last_error = e_ground
-                    print(f"⚠️ [Gate 6 Notice] Grounding with {g_model} attempt {attempt}/3 encountered: {e_ground}")
+                    log_print(f"⚠️ [Gate 6 Notice] Grounding with {g_model} attempt {attempt}/3 encountered: {e_ground}")
                     if any(term in str(e_ground) for term in ["429", "RESOURCE_EXHAUSTED", "Quota"]):
                         break
                     time.sleep(2.0 * attempt)
@@ -250,11 +266,11 @@ def audit_scientific_factuality(script_data: dict) -> bool:
         if not grounded:
             err_str = str(last_error)
             if any(term in err_str for term in ["429", "RESOURCE_EXHAUSTED", "Quota", "503", "UNAVAILABLE", "timed out", "Timeout"]):
-                print(f"⚠️ [Gate 6 Notice] Gemini API quota/rate limit encountered ({err_str}). Falling back to local scientific rules (Rules 1-3 passed).")
+                log_print(f"⚠️ [Gate 6 Notice] Gemini API quota/rate limit encountered ({err_str}). Falling back to local scientific rules (Rules 1-3 passed).")
             else:
                 raise QualityAuditError(f"Factuality Rejection: Gate 6 live search grounding failed after retries: {last_error}")
 
-    print("[AUDITOR] [GATE-6] Scientific Factuality & Grounding Approved (Zero hallucinations detected).")
+    log_print("[AUDITOR] [GATE-6] Scientific Factuality & Grounding Approved (Zero hallucinations detected).")
     return True
 
 
@@ -431,7 +447,7 @@ def audit_visual_assets(beats: list[dict], public_dir: Path) -> bool:
                     )
             seen_dhashes[b_num] = d_hash
 
-    print(f"[AUDITOR] [GATE-2] Visual Assets Approved (All {len(beats)} images passed Content, Quality, Relation, and Clarity audits).")
+    log_print(f"[AUDITOR] [GATE-2] Visual Assets Approved (All {len(beats)} images passed Content, Quality, Relation, and Clarity audits).")
     return True
 
 
@@ -474,7 +490,7 @@ def audit_audio_sync(beats: list[dict], public_dir: Path) -> bool:
                 f"Narration must actively extend to within 2.0s of video end."
             )
 
-    print(f"[AUDITOR] [GATE-3] Audio & Timings Approved (Duration: {total_sec:.2f}s, speech active through {speech_end_sec:.1f}s).")
+    log_print(f"[AUDITOR] [GATE-3] Audio & Timings Approved (Duration: {total_sec:.2f}s, speech active through {speech_end_sec:.1f}s).")
     return True
 
 
@@ -501,7 +517,7 @@ def audit_subtitles_file(ass_path: Path) -> bool:
         parts = end_s_str.split(":")
         sub_end_sec = int(parts[0]) * 3600 + int(parts[1]) * 60 + float(parts[2])
 
-    print(f"[AUDITOR] [GATE-4] Subtitles File Approved ({len(dialogue_lines)} events, verified active through {sub_end_sec:.1f}s).")
+    log_print(f"[AUDITOR] [GATE-4] Subtitles File Approved ({len(dialogue_lines)} events, verified active through {sub_end_sec:.1f}s).")
     return True
 
 
@@ -604,10 +620,10 @@ def audit_final_rendered_video(mp4_path: Path, ass_path: Path | None = None) -> 
                 try:
                     integrated_lufs = float(line.split("I:")[-1].replace("LUFS", "").strip())
                     break
-                except ValueError:
-                    pass
+                except ValueError as _exc:
+                    log_recoverable_error("story_pipeline/strict_pipeline_auditor.py:607", _exc)
         if integrated_lufs is not None:
-            print(f"🔊 [Gate 5: Loudness Gate] Integrated Loudness: {integrated_lufs:.1f} LUFS (Target: -14.0 LUFS)")
+            log_print(f"🔊 [Gate 5: Loudness Gate] Integrated Loudness: {integrated_lufs:.1f} LUFS (Target: -14.0 LUFS)")
             if integrated_lufs < -16.0 or integrated_lufs > -12.0:
                 raise QualityAuditError(
                     f"Audio Loudness Rejection: Integrated loudness is {integrated_lufs:.1f} LUFS! "
@@ -616,7 +632,7 @@ def audit_final_rendered_video(mp4_path: Path, ass_path: Path | None = None) -> 
     except Exception as e_vol:
         if isinstance(e_vol, QualityAuditError):
             raise
-        print(f"Notice: Volume detect check ({e_vol})")
+        log_print(f"Notice: Volume detect check ({e_vol})")
 
     # 4. Multi-Point Visual Sampling & Motion Differential (including 95% tail mark)
     sample_points = [duration * 0.10, duration * 0.30, duration * 0.50, duration * 0.70, duration * 0.95]
@@ -656,8 +672,8 @@ def audit_final_rendered_video(mp4_path: Path, ass_path: Path | None = None) -> 
                 temp_frame.unlink(missing_ok=True)
         except QualityAuditError:
             raise
-        except Exception:
-            pass
+        except Exception as _exc:
+            log_recoverable_error("story_pipeline/strict_pipeline_auditor.py:659", _exc)
 
     if all_black:
         raise QualityAuditError("Visual Content Rejection: Detected plain black, frozen, or blank screen across video! Upload aborted.")
@@ -675,12 +691,12 @@ def audit_final_rendered_video(mp4_path: Path, ass_path: Path | None = None) -> 
         if ass_path.stat().st_size < 300:
             raise QualityAuditError("Subtitles Rejection: Subtitle file is suspiciously small or empty!")
 
-    print(f"[AUDITOR] [GATE-5] Final Video 100% Certified for Production:")
-    print(f"   • Resolution: 1080x1920 (9:16 Vertical)")
-    print(f"   • Duration: {duration:.2f}s (Strictly within 50.0s - 58.5s)")
-    print(f"   • Size: {size / 1_000_000:.1f} MB")
-    print(f"   • Audio: AAC Stereo Audible (Non-silent, Voice + BGM + SFX)")
-    print(f"   • Visual Content: Verified Multi-Point Colorful Motion (0% Blank, 0% Frozen)")
+    log_print(f"[AUDITOR] [GATE-5] Final Video 100% Certified for Production:")
+    log_print(f"   • Resolution: 1080x1920 (9:16 Vertical)")
+    log_print(f"   • Duration: {duration:.2f}s (Strictly within 50.0s - 58.5s)")
+    log_print(f"   • Size: {size / 1_000_000:.1f} MB")
+    log_print(f"   • Audio: AAC Stereo Audible (Non-silent, Voice + BGM + SFX)")
+    log_print(f"   • Visual Content: Verified Multi-Point Colorful Motion (0% Blank, 0% Frozen)")
 
     return {
         "status": "CERTIFIED",

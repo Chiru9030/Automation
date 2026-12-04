@@ -9,6 +9,7 @@ Rules:
 3. Leaves all history JSON metadata (story_history.json, backlog_queue.json) intact.
 4. Returns exact human-readable metrics on reclaimed disk space.
 """
+from story_pipeline.structured_log import log_print, log_recoverable_error
 
 import os
 import re
@@ -60,7 +61,7 @@ def cleanup_storage(keep_episodes: int = 3, verbose: bool = True) -> dict:
                     deleted_dirs += 1
             except Exception as e:
                 if verbose:
-                    print(f"  [Cleaner Notice] Could not remove {item.name}: {e}")
+                    log_print(f"  [Cleaner Notice] Could not remove {item.name}: {e}")
 
     # 2. Identify all existing episodes in OUT_DIR
     episode_numbers = set()
@@ -75,8 +76,8 @@ def cleanup_storage(keep_episodes: int = 3, verbose: bool = True) -> dict:
     pruned_episodes = set(sorted_eps[keep_episodes:])
 
     if verbose and pruned_episodes:
-        print(f"🧹 [Storage Cleaner] Retaining latest {len(kept_episodes)} episodes: {sorted(list(kept_episodes))}")
-        print(f"   Pruning {len(pruned_episodes)} older episodes: {sorted(list(pruned_episodes))}")
+        log_print(f"🧹 [Storage Cleaner] Retaining latest {len(kept_episodes)} episodes: {sorted(list(kept_episodes))}")
+        log_print(f"   Pruning {len(pruned_episodes)} older episodes: {sorted(list(pruned_episodes))}")
 
     # 3. Clean older videos, thumbnails, and carousels in OUT_DIR
     if OUT_DIR.exists():
@@ -91,8 +92,8 @@ def cleanup_storage(keep_episodes: int = 3, verbose: bool = True) -> dict:
                     item.unlink()
                     bytes_freed += sz
                     deleted_files += 1
-                except Exception:
-                    pass
+                except Exception as _exc:
+                    log_recoverable_error("story_pipeline/storage_cleaner.py:94", _exc)
                 continue
 
             # Check if file/folder belongs to an older pruned episode
@@ -111,7 +112,7 @@ def cleanup_storage(keep_episodes: int = 3, verbose: bool = True) -> dict:
                         deleted_dirs += 1
                 except Exception as e:
                     if verbose:
-                        print(f"  [Cleaner Notice] Could not remove {item.name}: {e}")
+                        log_print(f"  [Cleaner Notice] Could not remove {item.name}: {e}")
 
     # 4. Clean older scene images in PUBLIC_IMAGES_DIR
     if PUBLIC_IMAGES_DIR.exists():
@@ -125,8 +126,8 @@ def cleanup_storage(keep_episodes: int = 3, verbose: bool = True) -> dict:
                     img.unlink()
                     bytes_freed += sz
                     deleted_files += 1
-                except Exception:
-                    pass
+                except Exception as _exc:
+                    log_recoverable_error("story_pipeline/storage_cleaner.py:128", _exc)
                 continue
 
             ep = _extract_ep_number(img.name)
@@ -138,7 +139,7 @@ def cleanup_storage(keep_episodes: int = 3, verbose: bool = True) -> dict:
                     deleted_files += 1
                 except Exception as e:
                     if verbose:
-                        print(f"  [Cleaner Notice] Could not remove {img.name}: {e}")
+                        log_print(f"  [Cleaner Notice] Could not remove {img.name}: {e}")
 
     # 5. Clean temporary and unneeded audio in PUBLIC_AUDIO_DIR
     if PUBLIC_AUDIO_DIR.exists():
@@ -152,14 +153,14 @@ def cleanup_storage(keep_episodes: int = 3, verbose: bool = True) -> dict:
                     aud.unlink()
                     bytes_freed += sz
                     deleted_files += 1
-                except Exception:
-                    pass
+                except Exception as _exc:
+                    log_recoverable_error("story_pipeline/storage_cleaner.py:155", _exc)
                 continue
 
     mb_freed = bytes_freed / (1024 * 1024)
     if verbose:
-        print(f"✨ [Storage Cleaner] Purge complete: Reclaimed {mb_freed:.2f} MB ({deleted_files} files, {deleted_dirs} dirs).")
-        print(f"   Storage is safely bounded and will never exceed quota.")
+        log_print(f"✨ [Storage Cleaner] Purge complete: Reclaimed {mb_freed:.2f} MB ({deleted_files} files, {deleted_dirs} dirs).")
+        log_print(f"   Storage is safely bounded and will never exceed quota.")
 
     return {
         "bytes_freed": bytes_freed,

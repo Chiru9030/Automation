@@ -3,6 +3,7 @@ Prompt-to-Video Generator with Automatic Background Music.
 Reads 'prompt.txt', synthesizes genre-matched background music,
 updates the Remotion composition data, and renders the final MP4.
 """
+from story_pipeline.structured_log import log_print
 
 import json
 import os
@@ -31,7 +32,7 @@ def parse_prompt_file(prompt_path: Path) -> dict:
     api_key = os.getenv("GEMINI_API_KEY")
     if api_key:
         try:
-            print(" Using Gemini AI to structure video from prompt.txt...")
+            log_print(" Using Gemini AI to structure video from prompt.txt...")
             from google import genai
             from google.genai import types
 
@@ -90,10 +91,10 @@ def parse_prompt_file(prompt_path: Path) -> dict:
             data = json.loads(response.text)
             return data
         except Exception as e:
-            print(f"Notice: Gemini parsing skipped ({e}), falling back to offline parser.")
+            log_print(f"Notice: Gemini parsing skipped ({e}), falling back to offline parser.")
 
     # Offline regex parser
-    print(" Using offline prompt parser...")
+    log_print(" Using offline prompt parser...")
     genre_match = re.search(r"Genre:\s*(.*)", text, re.IGNORECASE)
     topic_match = re.search(r"Topic:\s*(.*)", text, re.IGNORECASE)
 
@@ -142,35 +143,35 @@ def parse_prompt_file(prompt_path: Path) -> dict:
 
 
 def run_pipeline():
-    print("=======================================================")
-    print(" 🚀 Autonomous Prompt-to-Video Engine (with BG Music) ")
-    print("=======================================================")
+    log_print("=======================================================")
+    log_print(" 🚀 Autonomous Prompt-to-Video Engine (with BG Music) ")
+    log_print("=======================================================")
 
     if not PROMPT_FILE.exists():
-        print(f"Error: {PROMPT_FILE} not found!")
+        log_print(f"Error: {PROMPT_FILE} not found!")
         sys.exit(1)
 
     # 1. Parse prompt
-    print(f"Reading prompt from: {PROMPT_FILE}")
+    log_print(f"Reading prompt from: {PROMPT_FILE}")
     video_data = parse_prompt_file(PROMPT_FILE)
     genre = video_data.get("genre", "Sci-Fi")
-    print(f"Detected Genre: '{genre}' | Topic: '{video_data.get('category', '')}'")
+    log_print(f"Detected Genre: '{genre}' | Topic: '{video_data.get('category', '')}'")
 
     # 2. Generate matching background music
     bg_music_path = PUBLIC_AUDIO_DIR / "background.wav"
-    print(f"\n Synthesizing background music for genre '{genre}'...")
+    log_print(f"\n Synthesizing background music for genre '{genre}'...")
     generate_music_for_genre(genre, bg_music_path)
 
     # 3. Save dynamic video data
     video_data["audioFile"] = "audio/background.wav"
     with open(DATA_JSON_PATH, "w", encoding="utf-8") as f:
         json.dump(video_data, f, indent=2)
-    print(f" Updated composition data in: {DATA_JSON_PATH}")
+    log_print(f" Updated composition data in: {DATA_JSON_PATH}")
 
     # 4. Render Remotion video
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
     out_mp4 = OUTPUT_DIR / "space_facts.mp4"
-    print(f"\n Rendering 15-second vertical video with background music to: {out_mp4}...")
+    log_print(f"\n Rendering 15-second vertical video with background music to: {out_mp4}...")
 
     cmd = [
         "npx",
@@ -183,10 +184,10 @@ def run_pipeline():
 
     result = subprocess.run(cmd, cwd=str(VIDEO_APP_DIR))
     if result.returncode == 0:
-        print("\n VIDEO GENERATION COMPLETE!")
-        print(f" Output Video File: {out_mp4}")
+        log_print("\n VIDEO GENERATION COMPLETE!")
+        log_print(f" Output Video File: {out_mp4}")
     else:
-        print(f"\n Video rendering failed with exit code: {result.returncode}")
+        log_print(f"\n Video rendering failed with exit code: {result.returncode}")
 
 
 if __name__ == "__main__":

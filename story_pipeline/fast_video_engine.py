@@ -7,6 +7,7 @@ Produces broadcast-quality 1080x1920 vertical videos in ~15-20 seconds with 0% C
 - Multi-track audio mix: Multi-speaker voiceovers + ducked background soundtrack + Foley SFX
 - Zero laptop freezing or fan noise.
 """
+from story_pipeline.structured_log import log_print, log_recoverable_error
 
 import os
 import subprocess
@@ -94,8 +95,8 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     try:
         from story_pipeline.hud_overlay_engine import append_hud_and_progress_to_ass
         append_hud_and_progress_to_ass(output_ass_path)
-    except Exception:
-        pass
+    except Exception as _exc:
+        log_recoverable_error("story_pipeline/fast_video_engine.py:97", _exc)
     return output_ass_path
 
 
@@ -106,21 +107,55 @@ def render_fast_story_video(script_data: dict, out_mp4: Path) -> Path:
     temp_dir = OUTPUT_DIR / "fast_render_tmp"
     temp_dir.mkdir(parents=True, exist_ok=True)
 
-    print(f"\n⚡ [Lightning Video Engine] Assembling {len(scenes)} cinematic rapid-cut scenes via native hardware acceleration...")
+    log_print(f"\n⚡ [Lightning Video Engine] Assembling {len(scenes)} cinematic rapid-cut scenes via native hardware acceleration...")
 
     # Step 1: Render or Retrieve AI Video Clip for each scene (with handle for smooth crossfades)
+    # Gen-2: Use pre-generated exact-duration AI clips (I2V/T2V) from text_to_video_engine when available
     clip_paths = []
     T_TRANS = 0.5  # 0.5s smooth crossfade between scenes
     for i, sc in enumerate(scenes):
         clip_p = temp_dir / f"clip_{i+1}.mp4"
-        # Clips before the last one get an extra 0.5s handle so the crossfade does not truncate scene speech
         extra_frames = int(T_TRANS * 30) if i < len(scenes) - 1 else 0
         orig_frames = sc.get("duration_in_frames", 360)
-        sc_for_clip = dict(sc)
-        sc_for_clip["duration_in_frames"] = orig_frames + extra_frames
-        generate_scene_video_clip(sc_for_clip, clip_p, beat_number=sc.get("beat_number", i + 1))
+        target_dur = (orig_frames + extra_frames) / 30.0
+        pre_generated = sc.get("generated_video_path")
+
+        use_pre = False
+        if pre_generated and Path(pre_generated).exists() and Path(pre_generated).stat().st_size > 20_000:
+            import shutil
+            try:
+                probe_out = subprocess.check_output(
+                    ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", str(pre_generated)],
+                    timeout=10, text=True
+                ).strip()
+                pre_dur = float(probe_out)
+                if abs(pre_dur - target_dur) <= 0.20:
+                    shutil.copy2(pre_generated, clip_p)
+                    use_pre = True
+                    log_print(f"  🎥 Scene {i+1}/{len(scenes)} using locked AI clip ({pre_dur:.2f}s == {target_dur:.2f}s) ✅")
+                elif pre_dur > 1.5:
+                    pts_scale = target_dur / pre_dur
+                    subprocess.run(
+                        [
+                            "ffmpeg", "-y", "-i", str(pre_generated),
+                            "-vf", f"setpts={pts_scale:.4f}*PTS,fps=30,format=yuv420p",
+                            "-t", f"{target_dur:.3f}",
+                            "-c:v", "libx264", "-preset", "ultrafast", "-crf", "20", "-an",
+                            str(clip_p),
+                        ],
+                        check=True, capture_output=True, timeout=45,
+                    )
+                    use_pre = True
+                    log_print(f"  🎥 Scene {i+1}/{len(scenes)} time-locked AI clip ({pre_dur:.2f}s -> {target_dur:.2f}s) ✅")
+            except Exception as _exc:
+                log_recoverable_error("story_pipeline/fast_video_engine.py:pre_generated_clip", _exc)
+
+        if not use_pre:
+            sc_for_clip = dict(sc)
+            sc_for_clip["duration_in_frames"] = orig_frames + extra_frames
+            generate_scene_video_clip(sc_for_clip, clip_p, beat_number=sc.get("beat_number", i + 1))
+            log_print(f"  🎬 Scene {i+1}/{len(scenes)} clip ready ({orig_frames/30:.1f}s + {extra_frames/30:.1f}s handle)")
         clip_paths.append(clip_p)
-        print(f"  🎬 Scene {i+1}/{len(scenes)} clip ready ({orig_frames/30:.1f}s + {extra_frames/30:.1f}s handle)")
 
     # Step 2: Smooth Crossfade Cuts via FFmpeg xfade (dissolve between scenes)
     visuals_only = temp_dir / "visuals_combined.mp4"
@@ -151,10 +186,10 @@ def render_fast_story_video(script_data: dict, out_mp4: Path) -> Path:
             str(visuals_only),
         ]
         try:
-            print(f"  🌊 [Lightning Video Engine] Applying smooth cinematic crossfade transitions across {len(clip_paths)} scenes...")
+            log_print(f"  🌊 [Lightning Video Engine] Applying smooth cinematic crossfade transitions across {len(clip_paths)} scenes...")
             subprocess.run(cmd_xfade, check=True, capture_output=True)
         except Exception as e_xfade:
-            print(f"⚠️ xfade notice ({e_xfade}), falling back to direct concat...")
+            log_print(f"⚠️ xfade notice ({e_xfade}), falling back to direct concat...")
             concat_list = temp_dir / "concat_list.txt"
             concat_list.write_text("\n".join(f"file '{p.resolve()}'" for p in clip_paths))
             cmd_concat = [
@@ -169,13 +204,20 @@ def render_fast_story_video(script_data: dict, out_mp4: Path) -> Path:
         import shutil
         shutil.copy2(clip_paths[0], visuals_only)
 
-    # Step 3: Generate ASS Subtitles (Frame-Accurate Discrete Highlighting, Persistent Top Hook Banner & Riddle Card)
+    # Step 3: Preserve pre-compiled ASS Subtitles (with HUD/Progress) or compile fresh if missing
     ass_path = temp_dir / "subtitles.ass"
     ep_num = script_data.get("episode", 1)
     banner = script_data.get("top_hook_banner") or ""
     r_opts = script_data.get("riddle_options") or (scenes[0].get("riddle_options") if scenes else None)
-    compile_kinetic_subtitles(scenes, ass_path, episode_num=ep_num, top_hook_banner=banner, riddle_options=r_opts)
-    print(f"  ✨ Frame-Accurate discrete kinetic subtitles generated (Ep #{ep_num}, Banner: '{banner[:35]}'): {ass_path.name}")
+    if not (ass_path.exists() and ass_path.stat().st_size > 200 and "[Events]" in ass_path.read_text(encoding="utf-8", errors="replace")):
+        compile_kinetic_subtitles(scenes, ass_path, episode_num=ep_num, top_hook_banner=banner, riddle_options=r_opts)
+        try:
+            from story_pipeline.hud_overlay_engine import append_hud_and_progress_to_ass
+            actual_dur = sum(sc.get("duration_in_frames", 360) for sc in scenes) / 30.0
+            append_hud_and_progress_to_ass(ass_path, category=script_data.get("genre", ""), total_duration=actual_dur, episode_num=ep_num)
+        except Exception as _exc:
+            log_recoverable_error("story_pipeline/fast_video_engine.py:hud_overlay", _exc)
+    log_print(f"  ✨ Frame-Accurate discrete kinetic subtitles ready (Ep #{ep_num}, Banner: '{banner[:35]}'): {ass_path.name}")
 
     # Step 4: Multi-Track Audio Mixing (Voiceovers + Ducked Music + SFX)
     audio_inputs = []
@@ -306,7 +348,7 @@ def render_fast_story_video(script_data: dict, out_mp4: Path) -> Path:
     audio_filter_graph = ";".join(filter_inputs)
 
     # Step 5: Final Composite (Visuals + Subtitles + Audio)
-    print("  🚀 Compositing final 1080x1920 video with libass subtitles & audio mix...")
+    log_print("  🚀 Compositing final 1080x1920 video with libass subtitles & audio mix...")
     encoder = "h264_videotoolbox" if os.uname().sysname == "Darwin" else "libx264"
     extra_enc = ["-b:v", "6M"] if encoder == "h264_videotoolbox" else ["-preset", "veryfast", "-crf", "24"]
 
@@ -333,7 +375,7 @@ def render_fast_story_video(script_data: dict, out_mp4: Path) -> Path:
     try:
         subprocess.run(cmd_final, check=True, capture_output=True)
     except subprocess.CalledProcessError:
-        print("⚠️ Notice: Switching final composite to libx264 ultrafast...")
+        log_print("⚠️ Notice: Switching final composite to libx264 ultrafast...")
         cmd_fallback = [
             "ffmpeg", "-y",
             "-i", str(visuals_only),
@@ -359,5 +401,5 @@ def render_fast_story_video(script_data: dict, out_mp4: Path) -> Path:
     visuals_only.unlink(missing_ok=True)
 
     elapsed = time.time() - t0
-    print(f"✅ [Lightning Video Engine] 60-second video rendered in {elapsed:.1f} seconds! -> {out_mp4.name}")
+    log_print(f"✅ [Lightning Video Engine] 60-second video rendered in {elapsed:.1f} seconds! -> {out_mp4.name}")
     return out_mp4

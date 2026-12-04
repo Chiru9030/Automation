@@ -7,6 +7,7 @@ Compiles broadcast-grade Submagic / Alex Hormozi style subtitles with dynamic st
 - Dynamic scale bounce pop (115% - 118%)
 - Strictly anchored in the safe lower-third zone (MarginV=420) above all YouTube Shorts UI overlays.
 """
+from story_pipeline.structured_log import log_print
 
 from pathlib import Path
 
@@ -186,7 +187,7 @@ def compile_kinetic_subtitles(
 ) -> Path:
     """Compiles exact frame-accurate ASS subtitles with persistent top banner and lower-third kinetic karaoke."""
     preset = get_typography_preset(episode_num=episode_num, preset_id=preset_id)
-    print(f"  ✨ [Typography Engine] Active Subtitle Style: '{preset['name']}' (Font: {preset['font']}, Size: {preset['size']}px, Pop: {preset['scale_pop']}%)")
+    log_print(f"  ✨ [Typography Engine] Active Subtitle Style: '{preset['name']}' (Font: {preset['font']}, Size: {preset['size']}px, Pop: {preset['scale_pop']}%)")
 
     # Resolve persistent Top Hook Banner text if provided
     if not top_hook_banner and beats:
@@ -220,7 +221,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     if top_hook_banner:
         clean_banner = top_hook_banner.strip()
         events.append(f"Dialogue: 1,0:00:00.00,{format_ass_time(total_dur_sec)},TopHookBanner,,0,0,0,,{clean_banner}")
-        print(f"  📌 [Top Hook Banner] Injected persistent header: '{clean_banner}' (0.0s -> {total_dur_sec:.1f}s)")
+        log_print(f"  📌 [Top Hook Banner] Injected persistent header: '{clean_banner}' (0.0s -> {total_dur_sec:.1f}s)")
 
     running_time = 0.0
 
@@ -274,7 +275,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
             rf"{{\fs32\c&HFFFFFF&\b1}}COMMENT YOUR ANSWER BELOW!"
         )
         events.append(f"Dialogue: 3,{format_ass_time(r_start)},{format_ass_time(total_dur_sec)},RiddleCard,,0,0,0,,{opt_text}")
-        print(f"  🎯 [Riddle Overlay] Injected interactive options card: {clean_opts} ({r_start:.1f}s -> {total_dur_sec:.1f}s)")
+        log_print(f"  🎯 [Riddle Overlay] Injected interactive options card: {clean_opts} ({r_start:.1f}s -> {total_dur_sec:.1f}s)")
 
     output_ass_path.parent.mkdir(parents=True, exist_ok=True)
     output_ass_path.write_text(header + "\n".join(events), encoding="utf-8")

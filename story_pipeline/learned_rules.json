@@ -1,0 +1,17 @@
+{
+  "avoid_patterns": [
+    "Never start Scene 1 without an immediate curiosity hook trigger word in the first 5 words.",
+    "Keep spoken script total strictly between 92 and 125 words so pacing stays punchy under 50 seconds.",
+    "Keep identical character_dna and visual_anchor tokens across all 5-6 scenes to prevent subject drift.",
+    "Never include watermark words, logos, or text badges in visual_prompt / video_prompt.",
+    "Tighten phrasing: keep total spoken words <= 118 to guarantee <55s duration.",
+    "Open Scene 1 with an urgent second-person 'What if...' or shocking premise under 22 words.",
+    "Ensure natural punctuation without ellipsis pauses so edge-tts emits clean word boundaries."
+  ],
+  "winning_patterns": [
+    "Use a concrete 'What if...' physics/biology scenario anchored in current science headlines.",
+    "Pair specific optical lens framing (24mm anamorphic, 35mm macro, 10mm ultra-wide) with kinetic motion verbs."
+  ],
+  "best_episodes": [],
+  "updated_utc": "2026-12-04T18:57:30.789839+00:00"
+}

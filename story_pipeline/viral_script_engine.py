@@ -8,6 +8,7 @@ Generates atmospheric, high-retention cinematic narratives matching top viral re
 - Distinct Unreal Engine 5 / 3D cinema-grade visual prompts with explicit optics & physical kinematics.
 - Sound effects (impact_boom, whoosh, dramatic-pulse, riser) synchronized to scene transitions.
 """
+from story_pipeline.structured_log import log_print, log_recoverable_error
 
 import json
 import os
@@ -33,205 +34,92 @@ def call_with_timeout(func, args=(), kwargs=None, timeout_sec=20):
         executor.shutdown(wait=False, cancel_futures=True)
 
 
-def generate_viral_script(topic_data: dict, part_number: int = 1, total_parts: int = 1) -> dict:
+def generate_viral_script(
+    topic_data: dict,
+    part_number: int = 1,
+    total_parts: int = 1,
+    critique_feedback: str = "",
+) -> dict:
     """
-    Generates an immersive cinematic storytelling script (5 to 6 scenes, 38-48s).
-    Paced for deep, engaging narrative retention, cinematic optics, and Unreal Engine 5 visual majesty.
+    Generates an immersive cinematic storytelling script (5 to 6 scenes, ~38-48s).
+    Routes across Gemini -> NVIDIA NIM -> xAI Grok -> Kimi -> Groq -> Pollinations
+    while injecting self-trained rules and optional audit refinement feedback.
     """
+    from prompts.script_prompts import CINEMATIC_SCRIPT_SYSTEM, CINEMATIC_SCRIPT_USER
+    from story_pipeline.llm_router import route_json_completion
+    from story_pipeline.self_trainer import get_prompt_training_context, load_calibration
+
     topic = topic_data["topic"]
     hook_premise = topic_data.get("hook_premise", "")
     category = topic_data.get("category", "Curiosity")
     style = topic_data.get("style", "Hyper-realistic CGI dark sci-fi Unreal Engine 5 render, 8k")
     ep_num = topic_data.get("episode", 1)
     banner = topic_data.get("top_hook_banner") or topic[:55]
+    news_context = topic_data.get("news_source_headline", "Science & technology viral curiosity")
 
-    api_key = os.getenv("GEMINI_API_KEY")
-    if api_key:
-        try:
-            from google import genai
-            from google.genai import types
-            client = genai.Client(api_key=api_key, http_options=types.HttpOptions(timeout=30000))
+    cal = load_calibration()
+    min_w = max(75, int(cal.get("min_script_words", 90)) - 20)
+    max_w = min(145, int(cal.get("max_script_words", 128)) + 15)
 
-            prompt = f"""You are an elite cinematic short-form video director for Instagram Reels, YouTube Shorts, and TikTok.
-Write a powerful, atmospheric, high-retention cinematic storytelling script in pure English.
+    learned_block = get_prompt_training_context()
+    feedback_block = (
+        f"\n\n═══ AUDITOR REJECTION FEEDBACK — FIX THESE IMMEDIATELY ═══\n{critique_feedback}\n"
+        if critique_feedback
+        else ""
+    )
 
-TOPIC: {topic}
-PREMISE: {hook_premise}
-TOP HOOK BANNER: {banner}
-CATEGORY: {category}
-VISUAL ART STYLE: {style}
-EPISODE: #{ep_num}
+    user_prompt = (
+        CINEMATIC_SCRIPT_USER.format(
+            topic=topic,
+            news_context=news_context,
+            hook_premise=hook_premise,
+            banner=banner,
+            category=category,
+            style=style,
+            ep_num=ep_num,
+        )
+        + f"\n\n═══ EMPIRICAL SELF-TRAINING MEMORY ═══\n{learned_block}{feedback_block}"
+    )
 
-CRITICAL CINEMATIC PACING & NARRATIVE RULES:
-1. DELIBERATE CINEMATIC SCENE PACING:
-   - Generate STRICTLY 5 to 6 immersive scenes (DO NOT generate 10+ rapid cuts!).
-   - Each scene lasts 6 to 9 seconds, giving time for the viewer to absorb the cinematography, optics, and sound design.
-   - TOTAL SPOKEN WORDS across all scenes: STRICTLY BETWEEN 90 AND 125 WORDS (Total video duration ~38-48 seconds).
-   - Language: Pure, fluent, natural English with documentary gravitas.
-2. NARRATIVE ARC:
-   - Scene 1: The Hook - Shocking premise question grabbing immediate curiosity (14-20 words).
-   - Scene 2: The Eerie Wonder - The surreal initial experience or illusion of control (16-22 words).
-   - Scene 3: The Physics Breakdown - The terrifying scientific consequence setting in (16-22 words).
-   - Scene 4: The Escalating Stakes - Physical survival failure and atmospheric collapse (16-22 words).
-   - Scene 5 (or 6): The Climax & Paradox - The mind-bending conclusion connecting to a loop (18-24 words).
-3. PERSISTENT TOP HOOK BANNER:
-   - Provide "top_hook_banner": "{banner}" (bold, catchy headline, under 55 characters).
-4. INVARIANT CHARACTER DNA & VISUAL ANCHOR:
-   - Define "character_dna": explicit visual appearance of the central protagonist (e.g. young man in dark charcoal hoodie, sleek sunglasses, determined).
-   - Define "visual_anchor": unified environment and lighting (e.g. frozen city under deep midnight blue, cyan volumetric rim lighting, levitating droplets).
-5. CINEMA-GRADE PROMPTS FOR EVERY SCENE:
-   - For EVERY scene, write a distinct 'video_prompt' and 'visual_prompt'.
-   - Include camera lens tokens: 10mm ultra-wide, 24mm anamorphic, 35mm portrait macro, 50mm cinema lens.
-   - Include active physical kinematics: stepping, floating, walking, reaching, clutching, collapsing, plummeting, fracturing, sweeping, vibrating.
-   - Assign camera_motion: "smooth-zoom-in", "smooth-lateral-pan-right", "vertical-tilt-reveal", "dramatic-pulse", "climax-pull-back".
-   - Assign sfx: "impact_boom", "whoosh", "pop", "riser".
+    def _validate_script_payload(d: dict) -> None:
+        scenes_chk = d.get("scenes") or d.get("beats", [])
+        if not (5 <= len(scenes_chk) <= 7):
+            raise ValueError(f"Expected 5-7 scenes, got {len(scenes_chk)}")
+        wc = sum(len(str(s.get("narration", "")).split()) for s in scenes_chk)
+        if not (min_w <= wc <= max_w):
+            raise ValueError(f"Word count {wc} outside calibrated bounds [{min_w}, {max_w}]")
 
-Output JSON ONLY:
-{{
-  "episode_title": "{topic.upper()[:28]}",
-  "top_hook_banner": "{banner}",
-  "hook_headline": "VIRAL HOOK (3-4 WORDS)",
-  "character_dna": "Detailed invariant protagonist description",
-  "visual_anchor": "Unified environment and lighting palette",
-  "total_words_count": 105,
-  "loop_lead_in": "Last sentence connecting into Scene 1",
-  "scenes": [
-    {{
-      "scene_number": 1,
-      "beat_number": 1,
-      "hook_trigger": "Opening Hook",
-      "narration": "First punchy line grabbing curiosity (15-20 words)",
-      "speaker": "speaker_1",
-      "speaker_name": "Narrator",
-      "sfx": "impact_boom",
-      "camera_motion": "smooth-zoom-in",
-      "video_prompt": "24mm anamorphic wide angle shot, low-angle perspective, young man in dark charcoal hoodie stepping forward through a frozen city avenue, hand outstretched in extreme foreshortening, suspended raindrops floating in mid-air, levitating yellow cabs, shattered glowing cyan clock in sky, Unreal Engine 5 render, ray-traced volumetric lighting, 8k vertical 9:16",
-      "visual_prompt": "24mm anamorphic wide angle shot of young man in dark hoodie stepping through frozen city with floating raindrops and glowing clock, 8k"
-    }}
-  ],
-  "seo_tags": ["viral", "reels", "shorts", "whatif", "scifi", "paradox", "cinematic", "trending"],
-  "hashtags": ["#shorts", "#viral", "#reels", "#whatif", "#scifi", "#trending"],
-  "pinned_comment": "Would you freeze time if you had the chance? Comment below! 👇 Subscribe for daily mysteries! 🚀"
-}}"""
-
-            res = None
-            active_model = "gemini-3.5-flash"
-            models_to_try = ["gemini-3.5-flash", "gemini-3.5-flash-lite"]
-            for candidate_model in models_to_try:
-                for attempt in range(1, 3):
-                    try:
-                        print(f"⏳ [Script Engine] Querying Gemini ({candidate_model}, attempt {attempt}/2, timeout 20s)...")
-                        res = call_with_timeout(
-                            client.models.generate_content,
-                            kwargs=dict(
-                                model=candidate_model,
-                                contents=prompt,
-                                config=dict(response_mime_type="application/json"),
-                            ),
-                            timeout_sec=20,
-                        )
-                        if res and res.text:
-                            data_check = json.loads(res.text)
-                            scenes_check = data_check.get("scenes") or data_check.get("beats", [])
-                            if 5 <= len(scenes_check) <= 8:
-                                wc = sum(len(s.get('narration', '').split()) for s in scenes_check)
-                                if 80 <= wc <= 145:
-                                    active_model = candidate_model
-                                    break
-                                else:
-                                    print(f"⚠️ [Script Engine] {candidate_model} generated {wc} words (expected 80-145). Retrying...")
-                                    res = None
-                            else:
-                                print(f"⚠️ [Script Engine] {candidate_model} generated {len(scenes_check)} scenes (expected 5-8). Retrying...")
-                                res = None
-                    except concurrent.futures.TimeoutError:
-                        print(f"⏱️ [Script Engine] {candidate_model} timed out. Retrying...")
-                    except Exception as m_err:
-                        print(f"⚠️ Model {candidate_model} script note: {m_err}")
-                        s_err = str(m_err).lower()
-                        if any(k in s_err for k in ["resource_exhausted", "429", "404", "not_found"]):
-                            break
-                        time.sleep(1.0 * attempt)
-                if res and res.text:
-                    break
-
-            if res and res.text:
-                data = json.loads(res.text)
-                scenes = data.get("scenes") or data.get("beats", [])
-                if 5 <= len(scenes) <= 8:
-                    data["scenes"] = scenes
-                    data["beats"] = scenes
-                    if not data.get("top_hook_banner"):
-                        data["top_hook_banner"] = banner
-                    word_count = sum(len(s.get('narration', '').split()) for s in scenes)
-                    print(f"📝 [Stage 2: Script Engine] Gemini AI ({active_model}) synthesized {len(scenes)} cinematic scenes for '{topic}' ({word_count} words)")
-                    try:
-                        from story_pipeline.telegram_notifier import RUN_TRACKER
-                        RUN_TRACKER.set_model_used("Script", f"Gemini ({active_model})")
-                    except Exception:
-                        pass
-                    return ensure_video_prompts_and_motion(data)
-        except Exception as e:
-            print(f"Notice: Gemini script generation note ({e})")
-            try:
-                from story_pipeline.telegram_notifier import RUN_TRACKER
-                RUN_TRACKER.record_model_failure("Gemini (Script)", f"Offline/error: {str(e)[:50]}")
-            except Exception:
-                pass
-
-    # Secondary Fallback: Groq Cloud
-    groq_api_key = os.getenv("GROQ_API_KEY")
-    if groq_api_key and groq_api_key.strip():
-        try:
-            print("⏳ [Script Engine] Querying Groq Cloud API (llama-3.3-70b-versatile, timeout 25s)...")
-            import urllib.request
-            groq_url = "https://api.groq.com/openai/v1/chat/completions"
-            groq_payload = json.dumps({
-                "model": "llama-3.3-70b-versatile",
-                "messages": [
-                    {"role": "system", "content": "You are an elite viral short-form director. Output JSON with strictly 5-6 cinematic scenes, top_hook_banner, video_prompt with lens and kinematics, and 90-125 words total in pure English."},
-                    {"role": "user", "content": prompt}
-                ],
-                "response_format": {"type": "json_object"},
-                "temperature": 0.7,
-            }).encode("utf-8")
-            groq_req = urllib.request.Request(
-                groq_url,
-                data=groq_payload,
-                headers={
-                    "Authorization": f"Bearer {groq_api_key.strip()}",
-                    "Content-Type": "application/json"
-                }
-            )
-            with urllib.request.urlopen(groq_req, timeout=25) as g_resp:
-                g_json = json.loads(g_resp.read().decode("utf-8"))
-                g_text = g_json.get("choices", [{}])[0].get("message", {}).get("content", "")
-                if g_text:
-                    g_data = json.loads(g_text)
-                    scenes = g_data.get("scenes") or g_data.get("beats", [])
-                    if 5 <= len(scenes) <= 8:
-                        g_data["scenes"] = scenes
-                        g_data["beats"] = scenes
-                        if not g_data.get("top_hook_banner"):
-                            g_data["top_hook_banner"] = banner
-                        w_count = sum(len(s.get('narration', '').split()) for s in scenes)
-                        print(f"📝 [Stage 2: Script Engine] Groq AI synthesized {len(scenes)} cinematic scenes for '{topic}' ({w_count} words)")
-                        try:
-                            from story_pipeline.telegram_notifier import RUN_TRACKER
-                            RUN_TRACKER.set_model_used("Script", "Groq (llama-3.3-70b-versatile)")
-                        except Exception:
-                            pass
-                        return ensure_video_prompts_and_motion(g_data)
-        except Exception as e_groq:
-            print(f"Notice: Groq script generation note: {e_groq}")
-
-    # Tertiary Fallback: High-Quality Procedural Cinematic Script
     try:
-        from story_pipeline.telegram_notifier import RUN_TRACKER
-        RUN_TRACKER.set_model_used("Script", "Procedural Cinematic Engine")
-    except Exception:
-        pass
-    return ensure_video_prompts_and_motion(generate_procedural_script(topic, hook_premise, style, ep_num, banner=banner))
+        data, provider = route_json_completion(
+            system_prompt=CINEMATIC_SCRIPT_SYSTEM,
+            user_prompt=user_prompt,
+            role="script",
+            temperature=0.72,
+            max_tokens=4096,
+            validator=_validate_script_payload,
+        )
+        scenes = data.get("scenes") or data.get("beats", [])
+        data["scenes"] = scenes
+        data["beats"] = scenes
+        if not data.get("top_hook_banner"):
+            data["top_hook_banner"] = banner
+        word_count = sum(len(s.get("narration", "").split()) for s in scenes)
+        log_print(f"📝 [Stage 2: Script Engine] {provider} synthesized {len(scenes)} cinematic scenes for '{topic}' ({word_count} words)")
+        try:
+            from story_pipeline.telegram_notifier import RUN_TRACKER
+            RUN_TRACKER.set_model_used("Script", provider)
+        except Exception as _exc:
+            log_recoverable_error("story_pipeline/viral_script_engine.py:run_tracker", _exc)
+        return ensure_video_prompts_and_motion(data)
+    except Exception as e_router:
+        log_print(f"⚠️ [Script Engine] Multi-LLM router fallback notice ({e_router}). Using procedural engine...")
+        try:
+            from story_pipeline.telegram_notifier import RUN_TRACKER
+            RUN_TRACKER.record_model_failure("LLM Router (Script)", str(e_router)[:80])
+            RUN_TRACKER.set_model_used("Script", "Procedural Cinematic Engine")
+        except Exception as _exc:
+            log_recoverable_error("story_pipeline/viral_script_engine.py:procedural_tracker", _exc)
+        return ensure_video_prompts_and_motion(generate_procedural_script(topic, hook_premise, style, ep_num, banner=banner))
 
 
 def ensure_video_prompts_and_motion(script_data: dict) -> dict:

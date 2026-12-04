@@ -2,20 +2,27 @@ name: Autonomous Daily Story Video Pipeline
 
 on:
   schedule:
-    # 6 premier high-curiosity viral drops per day (spaced every 3 hours across waking hours):
-    # Explicit distinct cron entries guarantee GitHub's scheduler registers isolated triggers
-    - cron: '17 1 * * *'   # 01:17 UTC -> 06:47 AM IST (Early Morning Wake-up & Commute Drop)
-    - cron: '17 4 * * *'   # 04:17 UTC -> 09:47 AM IST (Morning Work/Study Tea Break)
-    - cron: '17 7 * * *'   # 07:17 UTC -> 12:47 PM IST (Lunchtime Viral Peak)
-    - cron: '17 10 * * *'  # 10:17 UTC -> 03:47 PM IST (Afternoon Slump Recharge)
-    - cron: '17 13 * * *'  # 13:17 UTC -> 06:47 PM IST (Evening Commute & Prime Relaxation)
-    - cron: '17 16 * * *'  # 16:17 UTC -> 09:47 PM IST (Bedtime Viral Scrolling Feed)
+    # Maximum YouTube daily quota cadence (~every 4 hours = strictly <=5h spacing, 6 runs/day = ~180/month).
+    # Quota Planner automatically uploads up to daily YouTube limit (5-6 on default 10,000 quota, up to 10/day if quota increased).
+    - cron: '17 1 * * *'   # 01:17 UTC -> 06:47 AM IST
+    - cron: '17 5 * * *'   # 05:17 UTC -> 10:47 AM IST
+    - cron: '17 9 * * *'   # 09:17 UTC -> 02:47 PM IST
+    - cron: '17 13 * * *'  # 13:17 UTC -> 06:47 PM IST
+    - cron: '17 17 * * *'  # 17:17 UTC -> 10:47 PM IST
+    - cron: '17 21 * * *'  # 21:17 UTC -> 02:47 AM IST
   workflow_dispatch:
     inputs:
       custom_topic:
-        description: 'Custom Topic or Story Idea (Leave blank for autonomous generation)'
+        description: 'Custom Topic or Story Idea (Leave blank for autonomous news-grounded generation)'
         required: false
         default: ''
+      video_mode:
+        description: 'Video generation mode: i2v (Image -> I2V), t2v (Direct Text -> Video skipping images)'
+        type: choice
+        options:
+          - i2v
+          - t2v
+        default: 'i2v'
       sample_mode:
         description: 'Run in Sample Mode (Render & Audit without publishing to YouTube/Instagram)'
         type: boolean
@@ -36,6 +43,7 @@ concurrency:
 
 permissions:
   contents: write
+  actions: write
 
 jobs:
   generate-and-publish:
@@ -111,6 +119,11 @@ jobs:
       - name: Run Autonomous Story Pipeline
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          VEO_API_KEY: ${{ secrets.VEO_API_KEY }}
+          NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
+          XAI_API_KEY: ${{ secrets.XAI_API_KEY }}
+          KIMI_API_KEY: ${{ secrets.KIMI_API_KEY }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
           REPLICATE_API_TOKEN: ${{ secrets.REPLICATE_API_TOKEN }}
           FAL_KEY: ${{ secrets.FAL_KEY }}
@@ -118,7 +131,10 @@ jobs:
           PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          YOUTUBE_DAILY_QUOTA_UNITS: ${{ secrets.YOUTUBE_DAILY_QUOTA_UNITS || '10000' }}
+          YOUTUBE_DAILY_MAX_UPLOADS: ${{ secrets.YOUTUBE_DAILY_MAX_UPLOADS || '10' }}
           CUSTOM_TOPIC: ${{ github.event.inputs.custom_topic }}
+          VIDEO_GENERATION_MODE: ${{ github.event.inputs.video_mode || 'i2v' }}
           SAMPLE_MODE: ${{ github.event.inputs.sample_mode }}
           YOUTUBE_PRIVACY_STATUS: ${{ github.event.inputs.privacy_status || 'public' }}
           RENDER_ENGINE: fast
@@ -153,7 +169,6 @@ jobs:
               out = subprocess.check_output(['gh', 'api', 'repos/${{ github.repository }}/actions/artifacts', '--paginate'], text=True)
               data = json.loads(out)
               artifacts = data.get('artifacts', [])
-              # Retain only the latest 2 sets of artifacts to keep GitHub cloud storage strictly bounded
               if len(artifacts) > 4:
                   for art in artifacts[4:]:
                       art_id = art['id']
@@ -163,10 +178,14 @@ jobs:
               print(f'Artifact prune note: {e}')
           " || true
 
-      - name: Commit Updated Story History
+      - name: Commit Updated Story History, Quota & Self-Training Memory
+        if: always()
         run: |
           git config --global user.name "Story Automation Bot"
           git config --global user.email "bot@storypipeline.internal"
-          git add story_pipeline/story_history.json story_pipeline/backlog_queue.json
-          git commit -m "Auto: advanced story episode history and backlog queue [skip ci]" || echo "No changes to commit"
-          git push origin main || echo "⚠️ Git push history skipped"
+          git add story_pipeline/story_history.json story_pipeline/backlog_queue.json \
+                  story_pipeline/quota_state.json story_pipeline/learned_rules.json \
+                  story_pipeline/pipeline_calibration.json story_pipeline/training_failures.jsonl \
+                  story_pipeline/episode_scores.jsonl 2>/dev/null || true
+          git commit -m "Auto: update history, quota state & self-training memory [skip ci]" || echo "No changes to commit"
+          git push origin main || echo "⚠️ Git push skipped"

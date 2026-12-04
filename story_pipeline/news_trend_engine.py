@@ -1,0 +1,205 @@
+"""
+story_pipeline/news_trend_engine.py
+─────────────────────────────────────
+Stage 0/1: Real-Time Trending News -> Viral Topic Generator.
+
+Scrapes clean RSS feeds (Google News Science/Tech/Health, Hacker News, NASA,
+TechCrunch, Science Daily) and uses the Multi-LLM Router + Self-Training memory
+to craft an original, non-duplicate, news-grounded "What if..." viral topic.
+"""
+
+from __future__ import annotations
+
+import json
+import random
+import ssl
+import urllib.request
+import xml.etree.ElementTree as ET
+from pathlib import Path
+from typing import Optional
+
+from prompts.script_prompts import CINEMATIC_SCRIPT_SYSTEM, TOPIC_FROM_NEWS_PROMPT
+from story_pipeline.llm_router import route_json_completion
+from story_pipeline.self_trainer import get_prompt_training_context
+from story_pipeline.structured_log import log_print, log_recoverable_error
+
+try:
+    import certifi
+    _SSL_CONTEXT = ssl.create_default_context(cafile=certifi.where())
+except ImportError as exc:
+    log_recoverable_error("news_trend_engine.certifi", exc)
+    _SSL_CONTEXT = ssl.create_default_context()
+
+try:
+    from dotenv import load_dotenv
+    load_dotenv()
+except ImportError as exc:
+    log_recoverable_error("news_trend_engine.dotenv", exc)
+
+BASE_DIR = Path(__file__).resolve().parent.parent
+HISTORY_FILE = BASE_DIR / "story_pipeline" / "story_history.json"
+
+# Clean reliable RSS feeds (Reddit omitted due to unauthenticated 429 rate limits)
+RSS_FEEDS = [
+    ("Google News - Science",    "https://news.google.com/rss/headlines/section/topic/SCIENCE?hl=en-US&gl=US&ceid=US:en"),
+    ("Google News - Technology", "https://news.google.com/rss/headlines/section/topic/TECHNOLOGY?hl=en-US&gl=US&ceid=US:en"),
+    ("Google News - Health",     "https://news.google.com/rss/headlines/section/topic/HEALTH?hl=en-US&gl=US&ceid=US:en"),
+    ("Hacker News",              "https://news.ycombinator.com/rss"),
+    ("TechCrunch",               "https://techcrunch.com/feed/"),
+    ("NASA News",                "https://www.nasa.gov/feed/"),
+    ("Science Daily",            "https://www.sciencedaily.com/rss/all.xml"),
+]
+
+HEADERS = {
+    "User-Agent": "Mozilla/5.0 (compatible; ShortsPipelineBot/2.0; +https://github.com/Chiru9030/Automation)",
+    "Accept": "application/rss+xml, application/xml, text/xml, */*",
+}
+
+
+def _fetch_rss(url: str, timeout: int = 8) -> list[str]:
+    try:
+        req = urllib.request.Request(url, headers=HEADERS)
+        with urllib.request.urlopen(req, timeout=timeout, context=_SSL_CONTEXT) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+        root = ET.fromstring(raw)
+        ns = {"atom": "http://www.w3.org/2005/Atom"}
+        titles = [
+            item.findtext("title", "").strip()
+            for item in root.iter("item")
+            if item.findtext("title")
+        ]
+        if not titles:
+            titles = [
+                e.get("term", e.text or "").strip()
+                for e in root.findall(".//atom:title", ns)
+            ]
+        return [t for t in titles if len(t) > 15][:10]
+    except Exception as exc:
+        log_print(f"  ⚠️ [NewsEngine] RSS fetch note ({url[:50]}): {exc}")
+        return []
+
+
+def scrape_trending_headlines(max_sources: int = 5) -> list[str]:
+    all_headlines: list[str] = []
+    sampled = random.sample(RSS_FEEDS, min(max_sources, len(RSS_FEEDS)))
+
+    for source_name, url in sampled:
+        log_print(f"  📡 [NewsEngine] Fetching {source_name}...")
+        headlines = _fetch_rss(url)
+        all_headlines.extend(headlines)
+        if len(all_headlines) >= 30:
+            break
+
+    seen: set[str] = set()
+    unique: list[str] = []
+    for h in all_headlines:
+        h_low = h.lower()
+        if h_low not in seen and len(h) > 15:
+            seen.add(h_low)
+            unique.append(h)
+    log_print(f"  ✅ [NewsEngine] Collected {len(unique)} unique headlines from RSS feeds.")
+    return unique[:25]
+
+
+def _load_history_state() -> tuple[int, list[str]]:
+    if not HISTORY_FILE.exists():
+        return 1, []
+    try:
+        data = json.loads(HISTORY_FILE.read_text(encoding="utf-8"))
+        ep = int(data.get("episode_count", 0)) + 1
+        used = list(dict.fromkeys(data.get("used_topics", []) + data.get("generated_topics", [])))
+        return ep, used
+    except Exception as exc:
+        log_recoverable_error("news_trend_engine.load_history", exc)
+        return 1, []
+
+
+def generate_news_grounded_topic(
+    used_topics: Optional[list[str]] = None,
+    fallback_pool: Optional[list[dict]] = None,
+) -> dict:
+    """
+    Scrapes real-time science/tech headlines, applies self-training memory, and
+    generates a unique viral topic via the Multi-LLM Router.
+    """
+    ep_num, history_used = _load_history_state()
+    if used_topics is None:
+        used_topics = history_used
+
+    log_print("🔍 [NewsEngine] Scraping live trending science & tech headlines...")
+    headlines = scrape_trending_headlines(max_sources=5)
+
+    if not headlines:
+        log_print("⚠️ [NewsEngine] No RSS headlines reachable; checking viral topic engine...")
+        return _fallback_topic(ep_num, used_topics, fallback_pool)
+
+    headlines_text = "\n".join(f"• {h}" for h in headlines[:18])
+    used_text = "\n".join(f"• {t}" for t in (used_topics or [])[-35:])
+    learned_ctx = get_prompt_training_context()
+
+    prompt = (
+        TOPIC_FROM_NEWS_PROMPT.format(
+            headlines=headlines_text,
+            used_topics=used_text or "(none yet)",
+        )
+        + f"\n\n═══ SELF-TRAINING GUIDANCE ═══\n{learned_ctx}\n"
+    )
+
+    used_lower = {u.lower().strip() for u in (used_topics or [])}
+
+    def _validate_topic(d: dict) -> None:
+        t = (d.get("topic") or "").strip()
+        if len(t) < 12:
+            raise ValueError("Topic too short or missing")
+        if t.lower() in used_lower or any(t.lower() in u for u in used_lower):
+            raise ValueError(f"Topic already used: {t}")
+
+    try:
+        data, provider = route_json_completion(
+            system_prompt=CINEMATIC_SCRIPT_SYSTEM,
+            user_prompt=prompt,
+            role="topic",
+            temperature=0.85,
+            max_tokens=600,
+            validator=_validate_topic,
+        )
+        data["episode"] = ep_num
+        if not data.get("top_hook_banner"):
+            data["top_hook_banner"] = data["topic"][:55]
+        log_print(f"  ✅ [NewsEngine] ({provider}) Topic #{ep_num}: '{data['topic']}'")
+        if data.get("news_source_headline"):
+            log_print(f"  📰 [NewsEngine] Grounded in headline: '{data['news_source_headline']}'")
+        try:
+            from story_pipeline.telegram_notifier import RUN_TRACKER
+            RUN_TRACKER.set_model_used("Topic", f"News + {provider}")
+        except Exception as exc:
+            log_recoverable_error("news_trend_engine.run_tracker", exc)
+        return data
+    except Exception as exc:
+        log_print(f"⚠️ [NewsEngine] Router failed ({exc}); using curated fallback.")
+        return _fallback_topic(ep_num, used_topics, fallback_pool)
+
+
+def _fallback_topic(ep_num: int, used_topics: list[str], fallback_pool: Optional[list[dict]]) -> dict:
+    if fallback_pool is None:
+        try:
+            from story_pipeline.viral_topic_engine import VIRAL_TOPIC_POOL
+            fallback_pool = VIRAL_TOPIC_POOL
+        except ImportError as exc:
+            log_recoverable_error("news_trend_engine.import_pool", exc)
+            fallback_pool = []
+
+    used_lower = {t.lower() for t in (used_topics or [])}
+    unused = [t for t in (fallback_pool or []) if t.get("topic", "").lower() not in used_lower]
+    pool = unused if unused else (fallback_pool or [])
+    chosen = dict(random.choice(pool)) if pool else {
+        "topic": "What happens if Earth loses its magnetic field for 60 seconds?",
+        "top_hook_banner": "IF EARTH LOST ITS MAGNETIC SHIELD...",
+        "hook_premise": "Deadly solar radiation would strip ozone within moments while auroras ignite across the equator.",
+        "category": "Dark Sci-Fi / Science Paradox",
+        "style": "Hyper-realistic CGI dark sci-fi Unreal Engine 5 render, 8k",
+    }
+    chosen["episode"] = ep_num
+    chosen["news_source_headline"] = "Curated viral pool fallback"
+    chosen["viral_angle"] = "High curiosity gap + science impact"
+    return chosen

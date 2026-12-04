@@ -1,0 +1,85 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: automation-config
+data:
+  APP_ENV: "production"
+  PORT: "8090"
+  GEMINI_MODEL: "gemini-3.5-flash-lite"
+  AUTOMATION_SQLITE_PATH: "/app/data/automation.db"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: automation-control-plane
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: automation-control-plane
+  template:
+    metadata:
+      labels:
+        app: automation-control-plane
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+      containers:
+        - name: api
+          image: ghcr.io/chiru9030/automation-pipeline:v1.0.0
+          ports:
+            - containerPort: 8090
+          envFrom:
+            - configMapRef:
+                name: automation-config
+            - secretRef:
+                name: automation-secrets
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "256Mi"
+            limits:
+              cpu: "500m"
+              memory: "512Mi"
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: app-data
+              mountPath: /app/data
+            - name: tmp-dir
+              mountPath: /tmp
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 8090
+            initialDelaySeconds: 10
+            periodSeconds: 15
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: 8090
+            initialDelaySeconds: 5
+            periodSeconds: 10
+      volumes:
+        - name: app-data
+          emptyDir: {}
+        - name: tmp-dir
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: automation-svc
+spec:
+  selector:
+    app: automation-control-plane
+  ports:
+    - port: 80
+      targetPort: 8090
+  type: ClusterIP

@@ -5,6 +5,7 @@ Handles rolling 24-hour YouTube upload limits (uploadLimitExceeded) with self-he
 - Automatically drains and publishes queued videos on subsequent runs once quota clears.
 - Prevents compute wastage by avoiding re-rendering of already-certified episodes.
 """
+from story_pipeline.structured_log import log_print
 
 import json
 import os
@@ -22,7 +23,7 @@ def load_backlog() -> dict:
     try:
         return json.loads(BACKLOG_FILE.read_text(encoding="utf-8"))
     except Exception as e:
-        print(f"⚠️ Error reading backlog queue ({e}), resetting to empty.")
+        log_print(f"⚠️ Error reading backlog queue ({e}), resetting to empty.")
         return {"queue": []}
 
 
@@ -51,7 +52,7 @@ def enqueue_backlog_episode(
     # Prevent duplicate enqueues for the same episode number
     for item in queue:
         if item.get("episode_num") == episode_num:
-            print(f"ℹ️ Episode #{episode_num} already enqueued in backlog.")
+            log_print(f"ℹ️ Episode #{episode_num} already enqueued in backlog.")
             return True
 
     now_iso = datetime.now(timezone.utc).isoformat()
@@ -72,7 +73,7 @@ def enqueue_backlog_episode(
     queue.append(entry)
     backlog["queue"] = queue
     save_backlog(backlog)
-    print(f"📦 Successfully enqueued Episode #{episode_num} into backlog queue ({BACKLOG_FILE.name})")
+    log_print(f"📦 Successfully enqueued Episode #{episode_num} into backlog queue ({BACKLOG_FILE.name})")
     return True
 
 
@@ -91,6 +92,6 @@ def dequeue_backlog_episode(episode_num: int) -> bool:
     if len(queue) < initial_len:
         backlog["queue"] = queue
         save_backlog(backlog)
-        print(f"✅ Dequeued Episode #{episode_num} from backlog queue.")
+        log_print(f"✅ Dequeued Episode #{episode_num} from backlog queue.")
         return True
     return False
