@@ -82,6 +82,12 @@ _CIRCUIT = {
     "pollinations": True,
 }
 
+# Track Hugging Face ZeroGPU buckets separately so anon IP pool & HF_TOKEN pool fail over cleanly
+_ZEROGPU_POOL = {
+    "anon": True,
+    "auth": True,
+}
+
 HEADERS_JSON = {
     "Content-Type": "application/json",
     "User-Agent": "AutonomousShortsPipeline/2.0",
@@ -365,6 +371,21 @@ def _try_fal_video(prompt: str, img_path: Optional[Path], target_duration: float
 
 
 # ─── TIER 3A: HUGGING FACE ZEROGPU LTX-VIDEO DISTILLED (I2V & T2V) ────────────
+def _iter_hf_tokens() -> list[tuple[str, Optional[str]]]:
+    """Yields available ZeroGPU token pools: runner IP anon pool first, then account HF_TOKEN pool."""
+    pools: list[tuple[str, Optional[str]]] = []
+    hf_token = _clean_secret("HF_TOKEN") or None
+    prefer_auth = os.getenv("PREFER_HF_TOKEN_FIRST", "false").lower() in ("true", "1", "yes")
+
+    order = [("auth", hf_token), ("anon", None)] if (prefer_auth and hf_token) else [("anon", None), ("auth", hf_token)]
+    for bucket, tok in order:
+        if bucket == "auth" and not tok:
+            continue
+        if _ZEROGPU_POOL.get(bucket, True):
+            pools.append((bucket, tok))
+    return pools
+
+
 def _try_ltx_gradio(
     prompt: str,
     img_path: Optional[Path],
@@ -376,94 +397,143 @@ def _try_ltx_gradio(
     if not _CIRCUIT.get(circuit_key, True):
         return False
 
-    hf_token = _clean_secret("HF_TOKEN") or None
-    try:
-        from gradio_client import Client, handle_file
+    from gradio_client import Client, handle_file
 
-        is_i2v = img_path is not None and img_path.exists()
-        mode = "image-to-video" if is_i2v else "text-to-video"
-        api_name = "/image_to_video" if is_i2v else "/text_to_video"
-        log_print(f"  🎬 [VideoEngine] Trying {space_id} ({mode})...")
+    is_i2v = img_path is not None and img_path.exists()
+    mode = "image-to-video" if is_i2v else "text-to-video"
+    api_name = "/image_to_video" if is_i2v else "/text_to_video"
 
-        client = Client(space_id, token=hf_token, verbose=False)
-        res = client.predict(
-            prompt=prompt[:450],
-            negative_prompt=VIDEO_NEGATIVE_PROMPT,
-            input_image_filepath=handle_file(str(img_path)) if is_i2v else None,
-            input_video_filepath=None,
-            height_ui=832,
-            width_ui=480,
-            mode=mode,
-            duration_ui=3,
-            ui_frames_to_use=9,
-            seed_ui=int(time.time()) % 100000,
-            randomize_seed=True,
-            ui_guidance_scale=1,
-            improve_texture_flag=True,
-            api_name=api_name,
-        )
-        v_obj = res[0] if isinstance(res, (tuple, list)) else res
-        v_path = v_obj.get("video") if isinstance(v_obj, dict) else v_obj
-        if v_path and Path(str(v_path)).exists():
-            ok = _save_and_validate_ai_clip(Path(str(v_path)), output_path, target_duration, f"LTX-Video ({mode})")
-            if ok:
-                return True
-    except Exception as exc:
-        err = str(exc).lower()
-        log_print(f"  ⚠️ [VideoEngine] {space_id} note: {str(exc)[:140]}")
-        if any(k in err for k in ("zerogpu", "quota", "maximum allowed", "exceeded", "401", "403", "paused", "runtimeerror")):
-            _CIRCUIT[circuit_key] = False
+    for bucket, tok in _iter_hf_tokens():
+        try:
+            log_print(f"  🎬 [VideoEngine] Trying {space_id} ({mode}, {bucket})...")
+            client = Client(space_id, token=tok, verbose=False)
+            res = client.predict(
+                prompt=prompt[:450],
+                negative_prompt=VIDEO_NEGATIVE_PROMPT,
+                input_image_filepath=handle_file(str(img_path)) if is_i2v else None,
+                input_video_filepath=None,
+                height_ui=832,
+                width_ui=480,
+                mode=mode,
+                duration_ui=3,
+                ui_frames_to_use=9,
+                seed_ui=int(time.time()) % 100000,
+                randomize_seed=True,
+                ui_guidance_scale=1,
+                improve_texture_flag=True,
+                api_name=api_name,
+            )
+            v_obj = res[0] if isinstance(res, (tuple, list)) else res
+            v_path = v_obj.get("video") if isinstance(v_obj, dict) else v_obj
+            if v_path and Path(str(v_path)).exists():
+                ok = _save_and_validate_ai_clip(Path(str(v_path)), output_path, target_duration, f"LTX-Video ({mode}/{bucket})")
+                if ok:
+                    return True
+        except Exception as exc:
+            err = str(exc).lower()
+            log_print(f"  ⚠️ [VideoEngine] {space_id} ({bucket}) note: {str(exc)[:140]}")
+            if any(k in err for k in ("zerogpu", "quota", "maximum allowed", "exceeded")):
+                _ZEROGPU_POOL[bucket] = False
+                continue
+            if any(k in err for k in ("401", "403", "paused", "runtime_error", "runtimeerror")):
+                _CIRCUIT[circuit_key] = False
+                break
     return False
 
 
 # ─── TIER 3B: HUGGING FACE ZEROGPU WAN 2.2 14B LIGHTNING (I2V) ────────────────
+def _extract_gradio_video_path(res) -> Optional[str]:
+    if isinstance(res, dict):
+        return res.get("video") or res.get("path") or res.get("url")
+    if isinstance(res, (tuple, list)):
+        for item in res:
+            if isinstance(item, dict) and (item.get("video") or item.get("path")):
+                return item.get("video") or item.get("path")
+            if isinstance(item, str) and (item.endswith(".mp4") or Path(item).exists()):
+                return item
+    if isinstance(res, str):
+        return res
+    return None
+
+
 def _try_wan22_i2v_gradio(prompt: str, img_path: Optional[Path], target_duration: float, output_path: Path) -> bool:
     if not _CIRCUIT["wan22_i2v"] or not img_path or not img_path.exists():
         return False
 
-    hf_token = _clean_secret("HF_TOKEN") or None
-    spaces = [
-        ("prashant-AI-ML/Wan-2.2-pro-Superb", 6, True),
-        ("Saravutw/WAN2.2_I2V_LIGHTNING_4-8step_custom", 4, False),
-    ]
+    import base64
     from gradio_client import Client, handle_file
 
-    for space_id, steps, _unused in spaces:
-        try:
-            log_print(f"  🎬 [VideoEngine] Trying Wan 2.2 14B I2V ({space_id})...")
-            client = Client(space_id, token=hf_token, verbose=False)
-            res = client.predict(
-                input_image=handle_file(str(img_path)),
-                last_image=None,
-                prompt=prompt[:450],
-                steps=steps,
-                negative_prompt=VIDEO_NEGATIVE_PROMPT,
-                duration_seconds=3.5,
-                guidance_scale=1.0,
-                guidance_scale_2=1.0,
-                seed=int(time.time()) % 100000,
-                randomize_seed=True,
-                quality=5,
-                scheduler="UniPCMultistep",
-                flow_shift=3.0,
-                frame_multiplier=16,
-                safe_mode=False,
-                video_component=True,
-                api_name="/generate_video",
-            )
-            v_obj = res[0] if isinstance(res, (tuple, list)) else res
-            v_path = v_obj.get("video") if isinstance(v_obj, dict) else v_obj
-            if (not v_path or not Path(str(v_path)).exists()) and isinstance(res, (tuple, list)) and len(res) > 1:
-                v_path = res[1]
-            if v_path and Path(str(v_path)).exists():
-                ok = _save_and_validate_ai_clip(Path(str(v_path)), output_path, target_duration, f"Wan 2.2 I2V ({space_id})")
-                if ok:
-                    return True
-        except Exception as exc:
-            log_print(f"  ⚠️ [VideoEngine] {space_id} note: {str(exc)[:140]}")
-            if any(k in str(exc).lower() for k in ("zerogpu", "quota", "maximum allowed", "exceeded")):
-                _CIRCUIT["wan22_i2v"] = False
-                break
+    # Keep steps=4 and duration=2.5s (~30-38s GPU per call -> fits 5 scenes cleanly inside free ZeroGPU bucket)
+    spaces = [
+        ("prashant-AI-ML/Wan-2.2-pro-Superb", "superb"),
+        ("Saravutw/WAN2.2_I2V_LIGHTNING_4-8step_custom", "saravutw"),
+        ("Upsampler/wan-2-2-14b-image-to-video", "upsampler"),
+        ("preSalesAIAutomation/imagetovideo", "presales"),
+        ("prithivMLmods/Wan2.2-Fast", "b64"),
+    ]
+    img_b64_uri: Optional[str] = None
+    tokens = _iter_hf_tokens()
+    if not tokens:
+        return False
+
+    for bucket, tok in tokens:
+        if not _ZEROGPU_POOL.get(bucket, True):
+            continue
+        for space_id, kind in spaces:
+            try:
+                log_print(f"  🎬 [VideoEngine] Trying Wan 2.2 14B I2V ({space_id}, {bucket})...")
+                client = Client(space_id, token=tok, verbose=False)
+                seed_val = int(time.time() * 100) % 100000
+                common_args: dict = {
+                    "prompt": prompt[:450],
+                    "steps": 4,
+                    "negative_prompt": VIDEO_NEGATIVE_PROMPT,
+                    "duration_seconds": 2.8,
+                    "guidance_scale": 1.0,
+                    "guidance_scale_2": 1.0,
+                    "seed": seed_val,
+                    "randomize_seed": True,
+                    "api_name": "/generate_video_sync" if kind == "presales" else "/generate_video",
+                }
+                if kind == "b64":
+                    if img_b64_uri is None:
+                        img_b64_uri = "data:image/jpeg;base64," + base64.b64encode(img_path.read_bytes()).decode("ascii")
+                    common_args["image_b64"] = img_b64_uri
+                else:
+                    common_args["input_image"] = handle_file(str(img_path))
+                    if kind in ("superb", "saravutw"):
+                        common_args.update({
+                            "last_image": None,
+                            "quality": 5,
+                            "scheduler": "UniPCMultistep",
+                            "flow_shift": 3.0,
+                            "frame_multiplier": 16,
+                            "safe_mode": False,
+                            "video_component": True,
+                        })
+                    elif kind == "upsampler":
+                        common_args["end_image"] = None
+                res = client.predict(**common_args)
+
+                v_path = _extract_gradio_video_path(res)
+                if v_path and str(v_path).startswith("http"):
+                    tmp = output_path.with_suffix(".hf.mp4")
+                    with urllib.request.urlopen(urllib.request.Request(str(v_path)), timeout=40, context=_SSL_CONTEXT) as vr:
+                        tmp.write_bytes(vr.read())
+                    ok = _save_and_validate_ai_clip(tmp, output_path, target_duration, f"Wan 2.2 ({space_id}/{bucket})")
+                    tmp.unlink(missing_ok=True)
+                    if ok:
+                        return True
+                elif v_path and Path(str(v_path)).exists():
+                    ok = _save_and_validate_ai_clip(Path(str(v_path)), output_path, target_duration, f"Wan 2.2 ({space_id}/{bucket})")
+                    if ok:
+                        return True
+            except Exception as exc:
+                err_low = str(exc).lower()
+                log_print(f"  ⚠️ [VideoEngine] {space_id} ({bucket}) note: {str(exc)[:140]}")
+                if any(k in err_low for k in ("zerogpu", "quota", "maximum allowed", "exceeded")):
+                    _ZEROGPU_POOL[bucket] = False
+                    break
     return False
 
 
@@ -514,21 +584,22 @@ def _synthesize_parallax(scene: dict, img_path: Path, output_path: Path, duratio
     beat = (scene.get("beat_number", 1) - 1) % 5 + 1
 
     if beat == 1:
-        zoom_expr = f"zoompan=z='1.05+0.14*(on/{total_frames})':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={total_frames}:s=1080x1920:fps={fps}"
+        zoom_expr = f"zoompan=z='1.06+0.15*pow(on/{total_frames},0.85)':x='iw/2-(iw/zoom/2)+18*sin(on/18)':y='ih/2-(ih/zoom/2)-10*cos(on/22)':d={total_frames}:s=1080x1920:fps={fps}"
     elif beat == 2:
-        zoom_expr = f"zoompan=z='1.15':x='(iw-ow)*(on/{total_frames})':y='ih/2-(ih/zoom/2)':d={total_frames}:s=1080x1920:fps={fps}"
+        zoom_expr = f"zoompan=z='1.18+0.03*sin(on/24)':x='(iw-ow)*(on/{total_frames})':y='ih/2-(ih/zoom/2)+14*sin(on/16)':d={total_frames}:s=1080x1920:fps={fps}"
     elif beat == 3:
-        zoom_expr = f"zoompan=z='1.15':x='iw/2-(iw/zoom/2)':y='(ih-oh)*(1-on/{total_frames})':d={total_frames}:s=1080x1920:fps={fps}"
+        zoom_expr = f"zoompan=z='1.16+0.04*cos(on/20)':x='iw/2-(iw/zoom/2)+20*cos(on/19)':y='(ih-oh)*(1-on/{total_frames})':d={total_frames}:s=1080x1920:fps={fps}"
     elif beat == 4:
-        zoom_expr = f"zoompan=z='1.22-0.12*(on/{total_frames})':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={total_frames}:s=1080x1920:fps={fps}"
+        zoom_expr = f"zoompan=z='1.24-0.14*(on/{total_frames})':x='iw/2-(iw/zoom/2)-16*sin(on/15)':y='ih/2-(ih/zoom/2)+12*cos(on/15)':d={total_frames}:s=1080x1920:fps={fps}"
     else:
-        zoom_expr = f"zoompan=z='1.08+0.09*(on/{total_frames})':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={total_frames}:s=1080x1920:fps={fps}"
+        zoom_expr = f"zoompan=z='1.08+0.11*(on/{total_frames})':x='iw/2-(iw/zoom/2)+12*sin(on/20)':y='ih/2-(ih/zoom/2)':d={total_frames}:s=1080x1920:fps={fps}"
 
     filter_complex = (
         f"[0:v]scale=1920:3413:force_original_aspect_ratio=increase,crop=1920:3413,"
         f"{zoom_expr},"
         f"trim=start_frame=0:end_frame={total_frames},setpts=PTS-STARTPTS,"
-        f"eq=saturation=1.12:contrast=1.08:brightness=0.01,vignette=PI/5[outv]"
+        f"scale=1112:1976:flags=lanczos,rotate='0.005*sin(2*PI*t/5)':fillcolor=black@1,crop=1080:1920,"
+        f"eq=saturation=1.14:contrast=1.08:brightness='0.01+0.015*sin(2*PI*t/3.5)',vignette=PI/4.8[outv]"
     )
     cmd = [
         "ffmpeg", "-y",

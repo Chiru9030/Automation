@@ -16,11 +16,11 @@ TYPOGRAPHY_PRESETS = [
         "id": "hormozi_punch",
         "name": "Hormozi Punch",
         "font": "Impact",
-        "size": 58,
-        "primary": "&H00FFFFFF&",     # Pure White
-        "secondary": "&H0000E6FF&",   # Neon Gold Yellow
-        "default_highlight": r"{\c&H0000E6FF&}",
-        "outline": 5,
+        "size": 68,
+        "primary": "&H00FFFFFF&",     # Pure Crisp White
+        "secondary": "&H0000E5FF&",   # Electric Gold Yellow
+        "default_highlight": r"{\c&H0000E5FF&}",
+        "outline": 7,
         "shadow": 3,
         "scale_pop": 116,
     },
@@ -28,23 +28,23 @@ TYPOGRAPHY_PRESETS = [
         "id": "mrbeast_lime",
         "name": "MrBeast Lime",
         "font": "Arial Black",
-        "size": 56,
-        "primary": "&H00FFFFFF&",     # Pure White
-        "secondary": "&H0033FF33&",   # Neon Electric Lime Green
-        "default_highlight": r"{\c&H0033FF33&}",
-        "outline": 6,
-        "shadow": 4,
-        "scale_pop": 118,
+        "size": 64,
+        "primary": "&H00FFFFFF&",     # Pure Crisp White
+        "secondary": "&H0055FF44&",   # Crisp Neon Lime Green
+        "default_highlight": r"{\c&H0055FF44&}",
+        "outline": 7,
+        "shadow": 3,
+        "scale_pop": 116,
     },
     {
         "id": "cyber_cyan",
         "name": "Cyber Cyan",
-        "font": "Trebuchet MS",
-        "size": 55,
+        "font": "Arial Black",
+        "size": 64,
         "primary": "&H00FFFFFF&",     # Ice White
-        "secondary": "&H00FFFF00&",   # High-Voltage Cyan
-        "default_highlight": r"{\c&H00FFFF00&}",
-        "outline": 5,
+        "secondary": "&H00FFE600&",   # High-Contrast Electric Cyan
+        "default_highlight": r"{\c&H00FFE600&}",
+        "outline": 7,
         "shadow": 3,
         "scale_pop": 115,
     },
@@ -105,69 +105,41 @@ def build_subtitle_chunks(words: list[dict], max_words_per_chunk: int = 3) -> li
 
 def get_word_highlight_tags(
     word: str,
-    default_highlight: str = r"{\c&H0000E6FF&}",
+    default_highlight: str = r"{\c&H0000E5FF&}",
     scale_pop: int = 116,
 ) -> tuple[str, str, str]:
     """
-    Returns dynamic kinetic active word formatting:
-    - (prefix_tags, emoji, reset_suffix)
-    - Active word pops in scale (115-118%) with dynamic emotion colors:
-      * Neon Green (&H0066FF00&) for numbers & metrics
-      * Neon Crimson Red (&H003333FF&) for danger & destruction
-      * Neon Cyan (&H00FFFF00&) for mystery & questions
-      * Active preset highlight color for default punch
+    Returns crisp razor-sharp kinetic word formatting:
+    - Always keeps a solid jet-black 7px outline (\\3c&H00000000&) with zero blur smudge.
+    - Active word pops smoothly (scale_pop%) with clear high-contrast accent colors.
     """
     w_clean = word.lower().strip(".,!?;:\"'")
     emoji = ""
 
-    # Contextual Emoji Injection
-    if any(k in w_clean for k in ["ocean", "sea", "trench", "water", "dive", "submarine"]):
-        emoji = " 🌊"
-    elif any(k in w_clean for k in ["crush", "crushed", "shatter", "explode", "implode", "blast"]):
-        emoji = " 💥"
-    elif any(k in w_clean for k in ["nuclear", "reactor", "radiation", "radioactive", "atomic"]):
-        emoji = " ☢️"
-    elif any(k in w_clean for k in ["second", "seconds", "minute", "time", "clock"]):
-        emoji = " ⏱️"
-    elif any(k in w_clean for k in ["space", "saturn", "moon", "planet", "galaxy", "asteroid"]):
-        emoji = " 🪐"
-    elif any(k in w_clean for k in ["dinosaur", "monster", "shark", "megalodon", "predator"]):
-        emoji = " 🦈"
-    elif any(k in w_clean for k in ["brain", "mind", "sleep", "dream"]):
-        emoji = " 🧠"
-    elif any(k in w_clean for k in ["fire", "lava", "volcano", "heat", "burn"]):
-        emoji = " 🔥"
-
-    # Color & Glow Determination (Kinetic 2.0 Contextual Neon Aura)
-    # 1. Numbers / Statistics / Quantities -> Neon Emerald Green
+    # High-contrast legible accent fills (ASS BGR hex — framed by solid jet-black outline)
     if any(c.isdigit() for c in w_clean) or w_clean in [
         "hundred", "thousand", "million", "billion", "trillion", "zero",
         "percent", "years", "hours", "seconds", "liters", "miles", "gravity", "double"
     ]:
-        glow_color = "&H0066FF00&"
-    # 2. Danger / Shock / Catastrophe -> Neon Crimson Red
+        fill_color = "&H0055FF44&"  # Vivid Mint Green
     elif w_clean in [
         "die", "death", "kill", "destroyed", "terror", "crushed", "shattered",
         "exploded", "fatal", "suffocate", "warning", "catastrophe", "violently",
         "radiation", "lethal", "toxic", "fall", "collapse", "danger"
     ]:
-        glow_color = "&H003333FF&"
-    # 3. Curiosity / Questions / Mystery -> Neon Cyan
+        fill_color = "&H004848FF&"  # Crisp Hot Coral Red
     elif w_clean in [
         "what", "why", "how", "secret", "never", "mystery", "shocking",
         "hidden", "truth", "discovered", "impossible", "imagine", "if"
     ]:
-        glow_color = "&H00FFFF00&"
+        fill_color = "&H00FFE600&"  # Crisp Electric Cyan
     else:
-        # Default active highlight from active typography preset
-        glow_color = default_highlight.replace(r"{\c", "").replace("}", "") if r"{\c" in default_highlight else "&H0000E6FF&"
+        fill_color = default_highlight.replace(r"{\c", "").replace("}", "") if r"{\c" in default_highlight else "&H0000E5FF&"
 
-    # Elastic Spring Physics Bounce + Neon Aura Glow:
-    # Scale peaks at (scale_pop + 12)% in 80ms, easing smoothly to scale_pop% over the next 100ms
-    peak_pop = scale_pop + 12
-    bounce_tags = rf"\t(0,80,\fscx{peak_pop}\fscy{peak_pop})\t(80,180,\fscx{scale_pop}\fscy{scale_pop})"
-    pop_prefix = rf"{{\c{glow_color}\3c{glow_color}\blur3{bounce_tags}}}"
-    reset_suffix = r"{\r\fscx100\fscy100\c&H00FFFFFF&}"
+    peak_pop = scale_pop + 10
+    bounce_tags = rf"\t(0,70,\fscx{peak_pop}\fscy{peak_pop})\t(70,150,\fscx{scale_pop}\fscy{scale_pop})"
+    pop_prefix = rf"{{\c{fill_color}\3c&H00000000&\4c&H90000000&{bounce_tags}}}"
+    reset_suffix = r"{\r\fscx100\fscy100\c&H00FFFFFF&\3c&H00000000&}"
     return pop_prefix, emoji, reset_suffix
 
 
@@ -193,7 +165,7 @@ def compile_kinetic_subtitles(
     if not top_hook_banner and beats:
         top_hook_banner = beats[0].get("top_hook_banner") or beats[0].get("banner") or ""
 
-    banner_style = "Style: TopHookBanner,Arial,42,&H00FFFFFF,&H00FFFFFF,&H00000000,&HE6121215,-1,0,0,0,100,100,1,0,3,18,0,8,45,45,90,1\n"
+    banner_style = "Style: TopHookBanner,Arial Black,40,&H00FFFFFF,&H00FFFFFF,&H00000000,&HE80B0E14,-1,0,0,0,100,100,1,0,3,22,0,8,45,45,82,1\n"
     riddle_style = "Style: RiddleCard,Arial Black,42,&H00FFFFFF,&H00FFFFFF,&H00000000,&HCC101018,-1,0,0,0,100,100,2,0,3,16,0,5,30,30,0,1\n"
 
     header = f"""[Script Info]
@@ -207,7 +179,7 @@ PlayResY: 1920
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-{banner_style}{riddle_style}Style: KineticSub,{preset['font']},{preset['size']},{preset['primary']},{preset['secondary']},{preset['outline_color'] if 'outline_color' in preset else '&H00000000&'},&H90000000,-1,0,0,0,100,100,2,0,1,{preset['outline']},{preset['shadow']},2,60,60,420,1
+{banner_style}{riddle_style}Style: KineticSub,{preset['font']},{preset['size']},{preset['primary']},{preset['secondary']},{preset['outline_color'] if 'outline_color' in preset else '&H00000000&'},&H90000000,-1,0,0,0,100,100,2,0,1,{preset['outline']},{preset['shadow']},2,60,60,390,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -224,19 +196,20 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         log_print(f"  📌 [Top Hook Banner] Injected persistent header: '{clean_banner}' (0.0s -> {total_dur_sec:.1f}s)")
 
     running_time = 0.0
+    visual_preroll_sec = 0.035
 
     for beat in beats:
         beat_dur = beat.get("duration_in_frames", 348) / fps
         words = beat.get("words", [])
-        chunks = build_subtitle_chunks(words, max_words_per_chunk=3)
+        chunks = build_subtitle_chunks(words, max_words_per_chunk=2)
         beat["subtitle_chunks"] = chunks
 
-        # Active Word Karaoke Events with Emotion Color Highlighting & Active Preset Theme
+        # Active Word Karaoke Events with -35ms perceptual lead-in lock
         for chunk in chunks:
             chunk_words = chunk["words"]
             for i, target_word in enumerate(chunk_words):
-                w_start = running_time + (target_word["start_frame"] / fps)
-                w_end = running_time + (target_word["end_frame"] / fps)
+                w_start = max(0.0, running_time + (target_word["start_frame"] / fps) - visual_preroll_sec)
+                w_end = max(w_start + 0.04, running_time + (target_word["end_frame"] / fps) - visual_preroll_sec * 0.5)
 
                 parts = []
                 for j, w in enumerate(chunk_words):
@@ -252,8 +225,8 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
                 line_text = " ".join(parts)
                 events.append(f"Dialogue: 2,{format_ass_time(w_start)},{format_ass_time(w_end)},KineticSub,,0,0,0,,{line_text}")
 
-            last_w_end = running_time + (chunk_words[-1]["end_frame"] / fps)
-            chunk_end = running_time + (chunk["end_frame"] / fps)
+            last_w_end = max(0.0, running_time + (chunk_words[-1]["end_frame"] / fps) - visual_preroll_sec * 0.5)
+            chunk_end = min(total_dur_sec, running_time + (chunk["end_frame"] / fps))
             if chunk_end > last_w_end + 0.04:
                 plain_text = " ".join(w["word"] for w in chunk_words)
                 events.append(f"Dialogue: 2,{format_ass_time(last_w_end)},{format_ass_time(chunk_end)},KineticSub,,0,0,0,,{plain_text}")

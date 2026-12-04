@@ -259,34 +259,36 @@ def render_fast_story_video(script_data: dict, out_mp4: Path) -> Path:
     riser_file = PUBLIC_DIR / "sfx" / "riser.wav"
     ambient_file = PUBLIC_DIR / "audio" / "ambient_bed.wav"
 
-    # Layer 1: Atmospheric Thematic Ambience (3D Expansive Stereo Field)
+    # Layer 1: Atmospheric Thematic Ambience (Kept on ducked BGM bus so voice & SFX stay razor-sharp)
+    bgm_extra_labels = []
     if ambient_file.exists():
         audio_inputs.extend(["-i", str(ambient_file)])
         label = f"[amb_{audio_stream_idx}]"
-        filter_inputs.append(f"[{audio_stream_idx}:a]stereowiden=delay=18:feedback=0.25:crossfeed=0.2:drymix=0.85,volume=0.28{label}")
-        sfx_labels.append(label)
+        filter_inputs.append(f"[{audio_stream_idx}:a]stereowiden=delay=18:feedback=0.22:crossfeed=0.2:drymix=0.85,volume=0.20{label}")
+        bgm_extra_labels.append(label)
         audio_stream_idx += 1
 
-    # Layer 2: Opening Sub-Bass Hook Impact (Haas Spatial Reflection on Sub-Bass Transient)
+    # Layer 2: Opening Sub-Bass Hook Impact
     if boom_file.exists():
         audio_inputs.extend(["-i", str(boom_file)])
         label = f"[sfx_{audio_stream_idx}]"
-        filter_inputs.append(f"[{audio_stream_idx}:a]adelay=0|0,haas,volume=0.60{label}")
+        filter_inputs.append(f"[{audio_stream_idx}:a]adelay=0|0,volume=0.68{label}")
         sfx_labels.append(label)
         audio_stream_idx += 1
 
-    # Layer 3: Dynamic Cuts, Whooshes & Climax Tension Riser (3D Binaural Movement)
+    # Layer 3: Exact Crossfade-Locked Transition Whooshes, Booms & Riser
     for cut_sec, cut_idx in cut_timestamps:
-        if cut_idx == 3 and riser_file.exists():
-            # Climax tension riser building into Beat 4 with expanding stereo field
-            riser_offset_ms = max(0, int((cut_sec - 2.2) * 1000))
+        if cut_idx == max(2, len(scenes) - 2) and riser_file.exists():
+            # Tension riser swells smoothly right into the climax cut
+            riser_offset_ms = max(0, int((cut_sec - 1.90) * 1000))
             audio_inputs.extend(["-i", str(riser_file)])
             label = f"[riser_{audio_stream_idx}]"
-            filter_inputs.append(f"[{audio_stream_idx}:a]adelay={riser_offset_ms}|{riser_offset_ms},stereowiden=delay=25:feedback=0.3:crossfeed=0.2:drymix=0.80,volume=0.45{label}")
+            filter_inputs.append(f"[{audio_stream_idx}:a]adelay={riser_offset_ms}|{riser_offset_ms},stereowiden=delay=22:feedback=0.25:crossfeed=0.2:drymix=0.82,volume=0.52{label}")
             sfx_labels.append(label)
             audio_stream_idx += 1
 
-        offset_ms = max(0, int((cut_sec - 0.12) * 1000))  # Start 120ms before visual cut for seamless impact
+        # xfade starts at cut_sec and peaks at cut_sec + 0.25s; a 0.48s whoosh at cut_sec peaks DEAD ON the dissolve!
+        offset_ms = max(0, int(cut_sec * 1000))
         sfx_target = whoosh_file if cut_idx % 2 == 1 else boom_file
         if not sfx_target.exists():
             sfx_target = whoosh_file if whoosh_file.exists() else boom_file
@@ -294,13 +296,12 @@ def render_fast_story_video(script_data: dict, out_mp4: Path) -> Path:
         if sfx_target.exists():
             audio_inputs.extend(["-i", str(sfx_target)])
             label = f"[cut_sfx_{audio_stream_idx}]"
-            vol = 0.65 if "boom" in sfx_target.name else 0.50
+            vol = 0.62 if "boom" in sfx_target.name else 0.72
             if "whoosh" in sfx_target.name:
-                # Dynamic Alternating Stereo Spatial Panning (L->R vs R->L)
-                pan_filter = "pan=stereo|c0=0.85*c0+0.15*c1|c1=0.25*c0+0.75*c1" if cut_idx % 2 == 1 else "pan=stereo|c0=0.25*c0+0.75*c1|c1=0.85*c0+0.15*c1"
+                pan_filter = "pan=stereo|c0=0.88*c0+0.12*c1|c1=0.20*c0+0.80*c1" if cut_idx % 2 == 1 else "pan=stereo|c0=0.20*c0+0.80*c1|c1=0.88*c0+0.12*c1"
                 filter_inputs.append(f"[{audio_stream_idx}:a]adelay={offset_ms}|{offset_ms},{pan_filter},volume={vol}{label}")
             else:
-                filter_inputs.append(f"[{audio_stream_idx}:a]adelay={offset_ms}|{offset_ms},haas,volume={vol}{label}")
+                filter_inputs.append(f"[{audio_stream_idx}:a]adelay={offset_ms}|{offset_ms},volume={vol}{label}")
             sfx_labels.append(label)
             audio_stream_idx += 1
 
@@ -319,31 +320,34 @@ def render_fast_story_video(script_data: dict, out_mp4: Path) -> Path:
                 ]:
                     w_start_sec = accent_running_offset + (w.get("start_frame", 0) / 30.0)
                     pop_offset_ms = int(w_start_sec * 1000)
-                    if pop_offset_ms > 500:  # Avoid clashing with opening hook boom
+                    if pop_offset_ms > 500:
                         audio_inputs.extend(["-i", str(pop_file)])
                         label = f"[pop_{audio_stream_idx}]"
-                        filter_inputs.append(f"[{audio_stream_idx}:a]adelay={pop_offset_ms}|{pop_offset_ms},volume=0.22{label}")
+                        filter_inputs.append(f"[{audio_stream_idx}:a]adelay={pop_offset_ms}|{pop_offset_ms},volume=0.28{label}")
                         sfx_labels.append(label)
                         audio_stream_idx += 1
-                        break  # Limit to 1 tactile accent per scene for optimal acoustic elegance
+                        break
             accent_running_offset += sc_dur
 
-    # Step 4.3: Professional Broadcast Audio Architecture (Voice Bus + Speech EQ + Dynamic Sidechain Ducking + EBU R128 Loudnorm)
-    # 1. Voice Bus: Sequential dialogue mixed with speech presence EQ (80Hz highpass + 3.2kHz presence) & normalize=0
+    # Step 4.3: Broadcast Audio Bus Architecture ([voice_bus] dominant, [ducked_bgm] tucked, [sfx_bus] punchy & un-muffled)
     if voice_mix_labels:
-        filter_inputs.append(f"{''.join(voice_mix_labels)}amix=inputs={len(voice_mix_labels)}:normalize=0:dropout_transition=0,highpass=f=80,equalizer=f=3200:t=q:w=1.2:g=2.2,asplit=2[voice_bus][voice_ctrl]")
+        filter_inputs.append(f"{''.join(voice_mix_labels)}amix=inputs={len(voice_mix_labels)}:normalize=0:dropout_transition=0,highpass=f=75,equalizer=f=3200:t=q:w=1.2:g=1.8,asplit=2[voice_bus][voice_ctrl]")
     else:
         filter_inputs.append("aevalsrc=0:d=1,asplit=2[voice_bus][voice_ctrl]")
 
-    # 2. Sidechain Ducking: Voice Control signal automatically ducks background music when speaking
-    filter_inputs.append("[bgm][voice_ctrl]sidechaincompress=threshold=0.03:ratio=10:attack=10:release=280[ducked_bgm]")
+    bgm_tracks = ["[bgm]"] + bgm_extra_labels
+    if len(bgm_tracks) > 1:
+        filter_inputs.append(f"{''.join(bgm_tracks)}amix=inputs={len(bgm_tracks)}:normalize=0:dropout_transition=0,volume=0.82[bgm_raw]")
+    else:
+        filter_inputs.append("[bgm]volume=0.82[bgm_raw]")
 
-    # 3. SFX & Background Music Bus
-    sfx_bgm_tracks = ["[ducked_bgm]"] + sfx_labels
-    filter_inputs.append(f"{''.join(sfx_bgm_tracks)}amix=inputs={len(sfx_bgm_tracks)}:normalize=0:dropout_transition=0,volume=0.75[sfx_bgm_bus]")
+    filter_inputs.append("[bgm_raw][voice_ctrl]sidechaincompress=threshold=0.025:ratio=12:attack=8:release=260[ducked_bgm]")
 
-    # 4. Master Bus: Voice Priority Mix + Strict ITU-R BS.1770 / EBU R128 Normalization (-14 LUFS, TP -1.5 dBFS)
-    filter_inputs.append("[voice_bus][sfx_bgm_bus]amix=inputs=2:normalize=0:dropout_transition=0,loudnorm=I=-14:TP=-1.5:LRA=11[aout]")
+    if sfx_labels:
+        filter_inputs.append(f"{''.join(sfx_labels)}amix=inputs={len(sfx_labels)}:normalize=0:dropout_transition=0,volume=0.88[sfx_bus]")
+        filter_inputs.append("[voice_bus][ducked_bgm][sfx_bus]amix=inputs=3:normalize=0:dropout_transition=0,loudnorm=I=-14:TP=-1.5:LRA=9[aout]")
+    else:
+        filter_inputs.append("[voice_bus][ducked_bgm]amix=inputs=2:normalize=0:dropout_transition=0,loudnorm=I=-14:TP=-1.5:LRA=9[aout]")
 
     audio_filter_graph = ";".join(filter_inputs)
 

@@ -3,7 +3,7 @@ Stage 4 & 5: Neural Audio & Exact Frame Synchronization Engine.
 Synthesizes cinema-grade multi-character voiceovers with boundary="WordBoundary".
 Extracts exact millisecond neural word timings and locks total duration strictly to 58.0s (1740 frames @ 30fps).
 """
-from story_pipeline.structured_log import log_print
+from story_pipeline.structured_log import log_print, log_recoverable_error
 
 import asyncio
 import subprocess
@@ -12,50 +12,65 @@ from pathlib import Path
 BASE_DIR = Path(__file__).resolve().parent.parent
 PUBLIC_AUDIO_DIR = BASE_DIR / "video-app" / "public" / "audio"
 
-# 8 Rotating Multi-Accent Character Suites (Defeats YouTube Inauthentic/Repetitive Audio Profile Detection)
+# Curated warm broadcast narrators (1 consistent master narrator per episode; 2nd character reserved only for dialogue skits)
 VOICE_SUITES = [
     {
-        "anchor": {"voice": "en-US-ChristopherNeural", "rate": "+0%", "pitch": "-1Hz", "name": "Deep Cinematic Narrator (US)"},
-        "analyst": {"voice": "en-US-BrianNeural", "rate": "+0%", "pitch": "+0Hz", "name": "Documentary Specialist (US)"}
+        "anchor": {"voice": "en-US-AndrewNeural", "rate": "-2%", "pitch": "-1Hz", "name": "Warm Cinematic Storyteller (US)"},
+        "analyst": {"voice": "en-US-BrianNeural", "rate": "-1%", "pitch": "+0Hz", "name": "Documentary Co-Host (US)"},
     },
     {
-        "anchor": {"voice": "en-US-BrianNeural", "rate": "+0%", "pitch": "-1Hz", "name": "Resonant Storyteller (US)"},
-        "analyst": {"voice": "en-US-GuyNeural", "rate": "+0%", "pitch": "+0Hz", "name": "Science Narrator (US)"}
+        "anchor": {"voice": "en-US-ChristopherNeural", "rate": "-2%", "pitch": "-2Hz", "name": "Deep Documentary Anchor (US)"},
+        "analyst": {"voice": "en-US-EricNeural", "rate": "-1%", "pitch": "+0Hz", "name": "Analytical Co-Host (US)"},
     },
     {
-        "anchor": {"voice": "en-US-GuyNeural", "rate": "+0%", "pitch": "+0Hz", "name": "Curiosity Narrator (US)"},
-        "analyst": {"voice": "en-US-EricNeural", "rate": "+0%", "pitch": "+0Hz", "name": "Deep Analyst (US)"}
+        "anchor": {"voice": "en-US-BrianNeural", "rate": "-1%", "pitch": "-1Hz", "name": "Expressive Narrator (US)"},
+        "analyst": {"voice": "en-US-SteffanNeural", "rate": "+0%", "pitch": "+0Hz", "name": "Investigative Lead (US)"},
     },
     {
-        "anchor": {"voice": "en-GB-ThomasNeural", "rate": "+0%", "pitch": "-1Hz", "name": "Documentarian (GB)"},
-        "analyst": {"voice": "en-GB-RyanNeural", "rate": "+0%", "pitch": "+0Hz", "name": "Academic Specialist (GB)"}
+        "anchor": {"voice": "en-GB-ThomasNeural", "rate": "-2%", "pitch": "-1Hz", "name": "British Documentarian (GB)"},
+        "analyst": {"voice": "en-GB-RyanNeural", "rate": "-1%", "pitch": "+0Hz", "name": "Academic Co-Host (GB)"},
     },
     {
-        "anchor": {"voice": "en-US-AndrewNeural", "rate": "+0%", "pitch": "-1Hz", "name": "Dynamic Explainer (US)"},
-        "analyst": {"voice": "en-US-ChristopherNeural", "rate": "+0%", "pitch": "-1Hz", "name": "Deep Anchor (US)"}
-    }
+        "anchor": {"voice": "en-US-SteffanNeural", "rate": "-1%", "pitch": "-1Hz", "name": "Modern Thriller Host (US)"},
+        "analyst": {"voice": "en-US-AndrewNeural", "rate": "+0%", "pitch": "+0Hz", "name": "Narrator Lead (US)"},
+    },
 ]
 
 
-def get_voice_for_beat(beat_number: int, episode_num: int = 1, text: str = "", category: str = "") -> dict:
-    """Selects studio-grade English cinematic narrator voice with subtle micro-jitter."""
+def get_voice_for_beat(
+    beat_number: int,
+    episode_num: int = 1,
+    text: str = "",
+    category: str = "",
+    speaker_role: str = "speaker_1",
+    total_beats: int = 5,
+) -> dict:
+    """
+    Keeps ONE signature broadcast voice across an entire monologue episode for zero-jarring cohesion,
+    while modulating beat-by-beat pacing and pitch across the 5-act story arc.
+    Switches to the co-host voice only when a beat explicitly specifies a 2nd speaker.
+    """
     suite = VOICE_SUITES[episode_num % len(VOICE_SUITES)]
-    base = suite["anchor"] if beat_number % 2 == 1 else suite["analyst"]
+    use_secondary = str(speaker_role).lower() in ("speaker_2", "analyst", "character_2", "b")
+    base = suite["analyst"] if use_secondary else suite["anchor"]
 
-    # Subtle deterministic acoustic jitter to keep audio natural
-    rate_val = int(base["rate"].replace("%", "").replace("+", ""))
-    pitch_val = int(base["pitch"].replace("Hz", "").replace("+", ""))
+    base_rate = int(base["rate"].replace("%", "").replace("+", ""))
+    base_pitch = int(base["pitch"].replace("Hz", "").replace("+", ""))
 
-    rate_jitter = ((episode_num * 2 + beat_number * 3) % 2) - 1   # -1 or 0 %
-    pitch_jitter = ((episode_num * 3 + beat_number * 5) % 2) - 1  # -1 or 0 Hz
-
-    final_rate = f"{rate_val + rate_jitter:+d}%"
-    final_pitch = f"{pitch_val + pitch_jitter:+d}Hz"
+    # Emotional storytelling arc: deliberate gravitas on Hook (Beat 1) & Payoff (Final Beat), urgent drive on Climax
+    if beat_number == 1:
+        arc_rate, arc_pitch = -2, -1
+    elif beat_number >= total_beats:
+        arc_rate, arc_pitch = -2, -1
+    elif beat_number == max(2, total_beats - 1):
+        arc_rate, arc_pitch = +2, +1
+    else:
+        arc_rate, arc_pitch = +0, 0
 
     return {
         "voice": base["voice"],
-        "rate": final_rate,
-        "pitch": final_pitch,
+        "rate": f"{base_rate + arc_rate:+d}%",
+        "pitch": f"{base_pitch + arc_pitch:+d}Hz",
         "name": base["name"],
     }
 
@@ -76,6 +91,27 @@ def get_audio_duration(file_path: Path) -> float:
         return 4.0
 
 
+async def _collect_tts_stream(edge_tts_mod, text: str, voice: str, rate: str, pitch: str, fps: int = 30) -> tuple[bytearray, list[dict]]:
+    """Streams edge-tts audio chunks and exact WordBoundary timestamps into memory."""
+    audio_bytes = bytearray()
+    raw_words: list[dict] = []
+    comm = edge_tts_mod.Communicate(text, voice=voice, rate=rate, pitch=pitch, boundary="WordBoundary")
+    async for chunk in comm.stream():
+        if chunk["type"] == "audio":
+            audio_bytes.extend(chunk["data"])
+        elif chunk["type"] == "WordBoundary":
+            start_sec = chunk["offset"] / 10_000_000
+            end_sec = start_sec + (chunk["duration"] / 10_000_000)
+            raw_words.append({
+                "word": chunk["text"],
+                "start_sec": start_sec,
+                "end_sec": end_sec,
+                "start_frame": max(0, int(round(start_sec * fps))),
+                "end_frame": max(1, int(round(end_sec * fps))),
+            })
+    return audio_bytes, raw_words
+
+
 async def synthesize_beat_audios(beats: list[dict], episode_num: int = 1) -> list[dict]:
     """Generates voiceover for each beat with exact neural word timestamps."""
     import edge_tts
@@ -87,7 +123,14 @@ async def synthesize_beat_audios(beats: list[dict], episode_num: int = 1) -> lis
     for i, beat in enumerate(beats):
         b_num = beat.get("scene_number") or beat.get("beat_number", i + 1)
         narration = beat["narration"]
-        cfg = get_voice_for_beat(b_num, episode_num, text=narration, category=beat.get("category", ""))
+        cfg = get_voice_for_beat(
+            b_num,
+            episode_num,
+            text=narration,
+            category=beat.get("category", ""),
+            speaker_role=beat.get("speaker", "speaker_1"),
+            total_beats=len(beats),
+        )
         speaker_name = cfg.get("name", "Narrator")
 
         audio_filename = f"beat_{b_num}.mp3"
@@ -96,72 +139,46 @@ async def synthesize_beat_audios(beats: list[dict], episode_num: int = 1) -> lis
         audio_bytes = bytearray()
         raw_words = []
 
-        # Sanitize narration to prevent artificial 1-second TTS pauses
+        # Preserve natural dramatic cadence without multi-second stalls
         import re
-        clean_narration = re.sub(r'\.{2,}', '.', narration)
+        clean_narration = re.sub(r'\.{2,}', ', ', narration)
         clean_narration = re.sub(r'—|–', ', ', clean_narration)
         clean_narration = re.sub(r'\s+', ' ', clean_narration).strip()
 
         try:
-            comm = edge_tts.Communicate(
-                clean_narration,
-                voice=cfg["voice"],
-                rate=cfg["rate"],
-                pitch=cfg["pitch"],
-                boundary="WordBoundary",
+            audio_bytes, raw_words = await _collect_tts_stream(
+                edge_tts, clean_narration, cfg["voice"], cfg["rate"], cfg["pitch"], fps=fps
             )
-            async for chunk in comm.stream():
-                if chunk["type"] == "audio":
-                    audio_bytes.extend(chunk["data"])
-                elif chunk["type"] == "WordBoundary":
-                    start_sec = chunk["offset"] / 10_000_000
-                    duration_sec = chunk["duration"] / 10_000_000
-                    end_sec = start_sec + duration_sec
-                    raw_words.append({
-                        "word": chunk["text"],
-                        "start_sec": start_sec,
-                        "end_sec": end_sec,
-                        "start_frame": max(0, int(round(start_sec * fps))),
-                        "end_frame": max(1, int(round(end_sec * fps))),
-                    })
         except Exception as e_tts:
             log_print(f"⚠️ TTS notice on {cfg['voice']} ({e_tts}), retrying with default neural voice...")
-            comm = edge_tts.Communicate(
-                narration,
-                voice="en-US-GuyNeural",
-                boundary="WordBoundary",
+            audio_bytes, raw_words = await _collect_tts_stream(
+                edge_tts, clean_narration, "en-US-ChristopherNeural", cfg["rate"], "+0Hz", fps=fps
             )
-            audio_bytes = bytearray()
-            raw_words = []
-            async for chunk in comm.stream():
-                if chunk["type"] == "audio":
-                    audio_bytes.extend(chunk["data"])
-                elif chunk["type"] == "WordBoundary":
-                    start_sec = chunk["offset"] / 10_000_000
-                    duration_sec = chunk["duration"] / 10_000_000
-                    end_sec = start_sec + duration_sec
-                    raw_words.append({
-                        "word": chunk["text"],
-                        "start_sec": start_sec,
-                        "end_sec": end_sec,
-                        "start_frame": max(0, int(round(start_sec * fps))),
-                        "end_frame": max(1, int(round(end_sec * fps))),
-                    })
 
         audio_path.write_bytes(audio_bytes)
 
-        # Apply Studio-Grade Cinematic Voice Mastering (Warm low-end, crisp vocal presence, clean dynamics)
+        # Studio Voice Mastering + Trailing-Only Silence Trim (preserves t=0 WordBoundary sync to the ms)
         temp_raw = audio_path.with_suffix(".raw.mp3")
         try:
             audio_path.rename(temp_raw)
+            master_chain = (
+                "areverse,silenceremove=start_periods=1:start_duration=0.04:start_threshold=-46dB,areverse,"
+                "highpass=f=75,"
+                "equalizer=f=150:t=q:w=1.1:g=2.5,"
+                "equalizer=f=950:t=q:w=1.4:g=-1.5,"
+                "equalizer=f=3400:t=q:w=1.2:g=2.8,"
+                "acompressor=threshold=-20dB:ratio=2.8:attack=5:release=60:makeup=1.5,"
+                "loudnorm=I=-14:TP=-1.5:LRA=7"
+            )
             cmd_mastering = [
                 "ffmpeg", "-y", "-i", str(temp_raw),
-                "-af", "highpass=f=80,equalizer=f=200:t=q:w=1.2:g=2.0,equalizer=f=3200:t=q:w=1.2:g=2.5,loudnorm=I=-14:TP=-1.5:LRA=8",
+                "-af", master_chain,
                 str(audio_path),
             ]
             subprocess.run(cmd_mastering, check=True, capture_output=True)
             temp_raw.unlink(missing_ok=True)
-        except Exception:
+        except Exception as exc_m:
+            log_recoverable_error("neural_audio_engine.mastering", exc_m)
             if temp_raw.exists() and not audio_path.exists():
                 temp_raw.rename(audio_path)
 
@@ -182,8 +199,8 @@ async def synthesize_beat_audios(beats: list[dict], episode_num: int = 1) -> lis
                     "end_frame": max(1, int(round(e_s * fps))),
                 })
 
-        # Natural cinematic breathing room between scenes: 0.25s padding
-        dur_frames = max(30, int(round((dur_sec + 0.25) * fps)))
+        # Tight energetic inter-scene breath (0.12s) eliminating sluggish dead pauses between cuts
+        dur_frames = max(30, int(round((dur_sec + 0.12) * fps)))
 
         beat["audio_url"] = f"audio/{audio_filename}"
         beat["audio_duration_sec"] = round(dur_sec, 2)

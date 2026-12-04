@@ -523,8 +523,12 @@ def generate_pollinations_clean(prompt: str, output_path: Path, seed: int = 42) 
                         return True
         except Exception as e:
             err_str = str(e)
-            if "402" in err_str or "payment" in err_str.lower():
-                log_print(f"[IMAGE-ENGINE] [Pollinations Notice] Free IP rate limit hit ({err_str[:60]}). Falling over to next tier...")
+            if ("402" in err_str or "payment" in err_str.lower()) and attempt == 1:
+                log_print(f"[IMAGE-ENGINE] [Pollinations Notice] FLUX tier gated ({err_str[:50]}). Retrying default free tier...")
+                time.sleep(0.5)
+                continue
+            elif "402" in err_str or "payment" in err_str.lower():
+                log_print(f"[IMAGE-ENGINE] [Pollinations Notice] Free tier gated ({err_str[:55]}). Falling over to next engine...")
                 break
             log_print(f"[IMAGE-ENGINE] [Pollinations Notice] Attempt {attempt}/2 ({err_str[:70]}), retrying...")
             time.sleep(1.0 * attempt)
