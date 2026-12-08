@@ -1,0 +1,12 @@
+{
+  "max_script_words": 120,
+  "min_script_words": 80,
+  "image_retry_delay_seconds": 25,
+  "primary_gemini_model": "gemini-3.5-flash",
+  "audio_speed_rate": "+0%",
+  "strict_llm_min_score": 7.5,
+  "video_min_motion_diff": 3.5,
+  "total_failures_triaged": 3,
+  "total_episodes_scored": 1,
+  "last_failure_timestamp": "2026-12-08T19:40:51.573020+00:00"
+}
