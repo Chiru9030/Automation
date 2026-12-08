@@ -79,12 +79,15 @@ _CIRCUIT = {
     "wan22_i2v": True,
     "ltx_backup": True,
     "cosmos": True,
+    "nasa_video": True,
+    "wikimedia_video": True,
     "pexels": True,
     "pollinations": True,
 }
 
-# Track per-episode scene video engine labels & failures for concise RUN_TRACKER reporting
+# Track per-episode scene video engine labels, URLs & failures for concise RUN_TRACKER reporting
 _SCENE_ENGINE_TAGS: dict[int, str] = {}
+_USED_BROLL_URLS: set[str] = set()
 _VIDEO_FAIL_COUNT: int = 0
 
 # Track Hugging Face ZeroGPU buckets separately so anon IP pool & HF_TOKEN pool fail over cleanly
@@ -618,7 +621,123 @@ def _try_nvidia_cosmos(prompt: str, target_duration: float, output_path: Path) -
     return False
 
 
-# ─── TIER 4B: PEXELS STOCK VERTICAL VIDEO B-ROLL (OPTIONAL IF KEY SET) ────────
+# ─── TIER 4B: ZERO-KEY NASA / WIKIMEDIA PUBLIC VIDEO & OPTIONAL STOCK B-ROLL ──
+def _stream_remote_clip_slice(media_url: str, tmp_path: Path, slice_sec: float = 8.0) -> bool:
+    """Streams an 8s clip segment directly via FFmpeg without downloading huge source videos."""
+    try:
+        cmd = [
+            "ffmpeg", "-y", "-ss", "2", "-t", f"{max(5.0, min(slice_sec + 1.0, 11.0)):.2f}",
+            "-i", media_url,
+            "-vf", "scale=1080:-2:flags=lanczos",
+            "-c:v", "libx264", "-preset", "ultrafast", "-crf", "22", "-an",
+            str(tmp_path),
+        ]
+        subprocess.run(cmd, check=True, capture_output=True, timeout=35)
+        return tmp_path.exists() and tmp_path.stat().st_size > 40_000
+    except Exception as exc:
+        log_recoverable_error("text_to_video_engine.stream_slice", exc)
+        return False
+
+
+def _encode_remote_url(raw_url: str) -> str:
+    parsed = urllib.parse.urlsplit(str(raw_url).strip())
+    safe_path = urllib.parse.quote(urllib.parse.unquote(parsed.path), safe="/~._-")
+    return urllib.parse.urlunsplit((parsed.scheme, parsed.netloc, safe_path, parsed.query, parsed.fragment))
+
+
+def _try_nasa_video(scene: dict, target_duration: float, output_path: Path) -> bool:
+    """Zero-key public-domain NASA Image & Video Library for space/Earth/physics visuals."""
+    if not _CIRCUIT["nasa_video"]:
+        return False
+    combined = f"{scene.get('search_query', '')} {scene.get('narration', '')}".lower()
+    space_tokens = ("space", "planet", "earth", "sun", "solar", "moon", "mars", "jupiter", "saturn", "orbit", "galaxy", "aurora", "nasa", "rocket", "star", "black hole", "cosmos", "magnetic", "asteroid")
+    if not any(tok in combined for tok in space_tokens):
+        return False
+
+    q_words = [w for w in (scene.get("search_query") or "").split() if len(w) > 3][:3]
+    if not q_words:
+        q_words = [w for w in space_tokens if w in combined][:3]
+    query = " ".join(q_words) or "earth cosmos"
+    try:
+        url = "https://images-api.nasa.gov/search?" + urllib.parse.urlencode({"q": query, "media_type": "video"})
+        req = urllib.request.Request(url, headers={"User-Agent": HEADERS_JSON["User-Agent"]})
+        with urllib.request.urlopen(req, timeout=10, context=_SSL_CONTEXT) as resp:
+            items = (json.loads(resp.read().decode("utf-8")).get("collection") or {}).get("items") or []
+        for item in items[:4]:
+            col_url = item.get("href")
+            if not col_url:
+                continue
+            safe_col = _encode_remote_url(col_url)
+            with urllib.request.urlopen(urllib.request.Request(safe_col, headers={"User-Agent": HEADERS_JSON["User-Agent"]}), timeout=10, context=_SSL_CONTEXT) as ar:
+                assets = json.loads(ar.read().decode("utf-8"))
+            mp4s = [
+                _encode_remote_url(str(a).replace("http://", "https://"))
+                for a in assets
+                if str(a).lower().endswith(".mp4")
+            ]
+            mp4s = [u for u in mp4s if u not in _USED_BROLL_URLS]
+            # Prefer ~medium or ~small MP4 for fast CI streaming
+            preferred = next((u for u in mp4s if "~medium" in u or "~small" in u), mp4s[0] if mp4s else None)
+            if not preferred:
+                continue
+            tmp = output_path.with_suffix(".nasa.mp4")
+            try:
+                if _stream_remote_clip_slice(preferred, tmp, target_duration) and _save_and_validate_ai_clip(tmp, output_path, target_duration, f"NASA Video ({query})"):
+                    _USED_BROLL_URLS.add(preferred)
+                    return True
+            finally:
+                tmp.unlink(missing_ok=True)
+    except Exception as exc:
+        log_recoverable_error("text_to_video_engine.nasa_video", exc)
+    return False
+
+
+def _try_wikimedia_video(scene: dict, target_duration: float, output_path: Path) -> bool:
+    """Zero-key Wikimedia Commons public-domain video search (strict filename match check)."""
+    if not _CIRCUIT["wikimedia_video"]:
+        return False
+    sq = (scene.get("search_query") or "").strip()
+    words = [w.lower() for w in sq.split() if len(w) >= 4][:3]
+    if len(words) < 2:
+        return False
+    query = " ".join(words)
+    try:
+        url = "https://commons.wikimedia.org/w/api.php?" + urllib.parse.urlencode({
+            "action": "query",
+            "generator": "search",
+            "gsrsearch": f"filetype:video {query}",
+            "gsrnamespace": "6",
+            "gsrlimit": "4",
+            "prop": "videoinfo",
+            "viprop": "url|mime|duration",
+            "format": "json",
+        })
+        req = urllib.request.Request(url, headers={"User-Agent": HEADERS_JSON["User-Agent"]})
+        with urllib.request.urlopen(req, timeout=10, context=_SSL_CONTEXT) as resp:
+            pages = (json.loads(resp.read().decode("utf-8")).get("query") or {}).get("pages") or {}
+        for page in pages.values():
+            title_low = str(page.get("title", "")).lower()
+            if not any(w in title_low for w in words):
+                continue
+            vi = (page.get("videoinfo") or [{}])[0]
+            vid_url = vi.get("url")
+            if not vid_url:
+                continue
+            vid_url = _encode_remote_url(vid_url)
+            if vid_url in _USED_BROLL_URLS:
+                continue
+            tmp = output_path.with_suffix(".wiki.mp4")
+            try:
+                if _stream_remote_clip_slice(vid_url, tmp, target_duration) and _save_and_validate_ai_clip(tmp, output_path, target_duration, f"Wikimedia Video ({query})"):
+                    _USED_BROLL_URLS.add(vid_url)
+                    return True
+            finally:
+                tmp.unlink(missing_ok=True)
+    except Exception as exc:
+        log_recoverable_error("text_to_video_engine.wikimedia_video", exc)
+    return False
+
+
 def _try_pexels_stock_video(scene: dict, target_duration: float, output_path: Path) -> bool:
     pexels_key = _clean_secret("PEXELS_API_KEY")
     if not _CIRCUIT["pexels"] or not pexels_key:
@@ -768,6 +887,14 @@ def generate_scene_video(
                 _SCENE_ENGINE_TAGS[beat] = "LTX-ZeroGPU"
                 return output_path, "i2v"
 
+    if _try_nasa_video(scene, target_duration, output_path):
+        _SCENE_ENGINE_TAGS[beat] = "NASA Public Video"
+        return output_path, "t2v"
+
+    if is_t2v and _try_wikimedia_video(scene, target_duration, output_path):
+        _SCENE_ENGINE_TAGS[beat] = "Wikimedia Video"
+        return output_path, "t2v"
+
     if _try_pexels_stock_video(scene, target_duration, output_path):
         _SCENE_ENGINE_TAGS[beat] = "Pexels Stock"
         return output_path, "t2v"
@@ -798,6 +925,7 @@ def generate_all_scene_videos(
     """
     global _VIDEO_FAIL_COUNT
     _SCENE_ENGINE_TAGS.clear()
+    _USED_BROLL_URLS.clear()
     _VIDEO_FAIL_COUNT = 0
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)

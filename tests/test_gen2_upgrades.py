@@ -11,6 +11,7 @@ from story_pipeline import quota_planner, self_trainer
 from story_pipeline.llm_router import extract_json_object
 from story_pipeline.strict_auditor_v2 import AuditFailure, gate1_script_structure
 from story_pipeline.telegram_notifier import PipelineRunTracker, _humanize_reason
+from generate_tokens import _load_normalized_client_config
 
 
 class Gen2UpgradeTests(unittest.TestCase):
@@ -102,6 +103,14 @@ class Gen2UpgradeTests(unittest.TestCase):
         self.assertIn("https://youtube.com/shorts/abc123XYZ", report)
         self.assertIn("Paid tier required (402)", report)
         self.assertEqual(_humanize_reason("invalid_grant: Token has been expired or revoked"), "YouTube OAuth token expired")
+
+    def test_generate_tokens_normalizes_web_redirect_uris(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            p = pathlib.Path(tmp) / "client_secrets.json"
+            p.write_text(json.dumps({"web": {"client_id": "abc", "client_secret": "xyz"}}), encoding="utf-8")
+            cfg, ctype = _load_normalized_client_config(str(p), port=8080)
+            self.assertEqual(ctype, "web")
+            self.assertEqual(cfg["web"]["redirect_uris"], ["http://localhost:8080/"])
 
 
 if __name__ == "__main__":
