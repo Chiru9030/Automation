@@ -7,7 +7,11 @@ Produces 5 individual slides ready for Instagram Carousel & TikTok Photo Mode.
 from story_pipeline.structured_log import log_print, log_recoverable_error
 
 from pathlib import Path
-from PIL import Image, ImageDraw, ImageFont
+try:
+    from PIL import Image, ImageDraw, ImageFont
+except ImportError as exc:
+    log_recoverable_error("carousel_generator.pil", exc)
+    Image = ImageDraw = ImageFont = None
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 VIDEO_APP_DIR = BASE_DIR / "video-app"
@@ -21,8 +25,11 @@ def get_carousel_font(size: int):
         "/System/Library/Fonts/Supplemental/Impact.ttf",
         "/usr/share/fonts/truetype/msttcorefonts/Impact.ttf",
         "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
         "/Library/Fonts/Impact.ttf",
     ]:
+        if not Path(path).exists():
+            continue
         try:
             return ImageFont.truetype(path, size)
         except Exception as _exc:

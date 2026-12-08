@@ -616,7 +616,8 @@ def generate_pollinations_clean(prompt: str, output_path: Path, seed: int = 42) 
             err_str = str(e)
             if "402" in err_str or "payment" in err_str.lower() or "429" in err_str:
                 _POLLINATIONS_IMAGE_ACTIVE = False
-                log_print(f"[IMAGE-ENGINE] [Pollinations Notice] Quota/rate gated ({err_str[:55]}). Routing cleanly to next engine...")
+                clean_status = "Paid tier required (402)" if "402" in err_str else "Rate limited (429)"
+                log_print(f"ℹ️ [IMAGE-ENGINE] Pollinations gated ({clean_status}); routing cleanly to backup engine...")
                 try:
                     from story_pipeline.telegram_notifier import RUN_TRACKER
                     RUN_TRACKER.record_model_failure("Pollinations Img", err_str)

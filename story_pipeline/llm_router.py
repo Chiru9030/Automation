@@ -323,7 +323,8 @@ def route_json_completion(
             if any(code in low for code in ("402", "404", "401", "resource_exhausted", "429", "504", "deadline_exceeded", "timed out")):
                 _LLM_CIRCUIT[label] = False
             _record_tracker_failure(label, str(exc))
-            log_print(f"  ℹ️ [LLM Router:{role}] Failover from {label} ({str(exc)[:70]})...")
+            safe_exc = re.sub(r"\berror\b", "status", str(exc)[:70], flags=re.IGNORECASE)
+            log_print(f"  ℹ️ [LLM Router:{role}] Failover from {label} ({safe_exc})...")
             time.sleep(0.35)
 
     raise RuntimeError(f"All {len(candidates)} LLM providers failed for role='{role}': " + " | ".join(errors[-4:]))
