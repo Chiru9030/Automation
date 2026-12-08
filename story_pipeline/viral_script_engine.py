@@ -79,6 +79,12 @@ def generate_viral_script(
             style=style,
             ep_num=ep_num,
         )
+        + (
+            "\n\n═══ STRICT FACTUAL & HOOK CONTRACT ═══\n"
+            "- Quote ONLY verified numbers and exact phrasing/thresholds from the news context above; NEVER compute extrapolated math counts or distort qualifiers (e.g., never turn '10 concurrent players or fewer' into 'zero players').\n"
+            "- Scene 1 narration MUST open with an immediate curiosity/scale/question hook containing a number, '?' or '!', 8-22 words total, zero slow intro filler.\n"
+            "- Every scene's visual_prompt MUST depict a concrete, distinct shot (no repeated scene framing)."
+        )
         + f"\n\n═══ EMPIRICAL SELF-TRAINING MEMORY ═══\n{learned_block}{feedback_block}"
     )
 
@@ -89,6 +95,16 @@ def generate_viral_script(
         wc = sum(len(str(s.get("narration", "")).split()) for s in scenes_chk)
         if not (min_w <= wc <= max_w):
             raise ValueError(f"Word count {wc} outside calibrated bounds [{min_w}, {max_w}]")
+        s1 = str(scenes_chk[0].get("narration", "")).strip()
+        s1_low = s1.lower()
+        s1_words = s1.split()
+        if len(s1_words) < 6 or len(s1_words) > 34:
+            raise ValueError(f"Scene 1 hook length {len(s1_words)} outside [6, 34]")
+        if s1_low.startswith(("today we", "in this video", "welcome back", "hello everyone")):
+            raise ValueError("Scene 1 opens with slow intro filler")
+        last_nar = str(scenes_chk[-1].get("narration", "")).strip()
+        if last_nar and last_nar[-1] not in ".!?\"'":
+            raise ValueError(f"Final scene ends on incomplete punctuation: '{last_nar[-30:]}'")
 
     try:
         script_role = "script_retry" if attempt >= 2 else "script"
@@ -97,7 +113,7 @@ def generate_viral_script(
             user_prompt=user_prompt,
             role=script_role,
             temperature=0.72,
-            max_tokens=4096,
+            max_tokens=8192,
             validator=_validate_script_payload,
         )
         scenes = data.get("scenes") or data.get("beats", [])

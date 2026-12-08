@@ -79,6 +79,7 @@ def extract_json_object(raw_text: str) -> dict[str, Any]:
 
 
 _LLM_CIRCUIT: dict[str, bool] = {}
+_TIMEOUT_COUNTS: dict[str, int] = {}
 
 
 def _record_tracker_failure(model_label: str, reason: str) -> None:
@@ -147,7 +148,7 @@ def _call_gemini_text(
     temperature: float = 0.7,
     max_tokens: int = 4096,
     expect_json: bool = True,
-    timeout_ms: int = 18000,
+    timeout_ms: int = 26000,
 ) -> str:
     """Calls Google Gemini SDK with system instruction and timeout."""
     from google import genai
@@ -159,11 +160,14 @@ def _call_gemini_text(
     )
     cfg_kwargs: dict[str, Any] = {
         "temperature": temperature,
-        "max_output_tokens": max_tokens,
+        "max_output_tokens": max(max_tokens, 6144),
         "system_instruction": system_prompt,
     }
     if expect_json:
         cfg_kwargs["response_mime_type"] = "application/json"
+    if "flash-lite" not in model and hasattr(types, "ThinkingConfig"):
+        # Cap hidden reasoning budget so thinking tokens never exhaust max_output_tokens or 26s RPC deadline
+        cfg_kwargs["thinking_config"] = types.ThinkingConfig(thinking_budget=512)
 
     resp = client.models.generate_content(
         model=model,
@@ -190,16 +194,15 @@ def _build_provider_candidates(role: str = "general") -> list[tuple[str, str, st
         "nvidia/nemotron-3.5-lightning-30b-a3b",
     ]
     nim_gen = [
-        "nvidia/nemotron-3.5-lightning-30b-a3b",
         "nvidia/nemotron-3.5-super-vl-120b-a12b",
+        "nvidia/nemotron-3.5-lightning-30b-a3b",
         "nvidia/nemotron-3.5-bolt-e4b",
     ]
     gem_fast = [
+        "gemini-3.5-flash",
         "gemini-3.6-flash",
         "gemini-3.1-flash-lite",
         "gemini-3.5-flash-lite",
-        "gemini-3.5-flash",
-        "gemini-3.8-flash",
     ]
 
     if role == "audit":
@@ -210,27 +213,24 @@ def _build_provider_candidates(role: str = "general") -> list[tuple[str, str, st
             for gm in gem_fast:
                 candidates.append((f"Gemini ({gm})", "gemini", gemini_key, gm))
     elif role == "script_retry":
-        if gemini_key:
-            for gm in ["gemini-3.6-flash", "gemini-3.1-flash-lite", "gemini-3.5-flash-lite"]:
-                candidates.append((f"Gemini ({gm})", "gemini", gemini_key, gm))
         if nvidia_key:
-            for nm in nim_gen:
+            for nm in nim_gen[:2]:
                 candidates.append((f"NVIDIA NIM ({nm})", "openai", f"https://integrate.api.nvidia.com/v1/chat/completions|{nvidia_key}", nm))
         if gemini_key:
-            candidates.append(("Gemini (gemini-3.5-flash)", "gemini", gemini_key, "gemini-3.5-flash"))
+            for gm in gem_fast:
+                candidates.append((f"Gemini ({gm})", "gemini", gemini_key, gm))
     elif role == "script":
         if gemini_key:
-            candidates.append(("Gemini (gemini-3.6-flash)", "gemini", gemini_key, "gemini-3.6-flash"))
+            candidates.append(("Gemini (gemini-3.5-flash)", "gemini", gemini_key, "gemini-3.5-flash"))
         if nvidia_key:
             candidates.append((f"NVIDIA NIM ({nim_gen[0]})", "openai", f"https://integrate.api.nvidia.com/v1/chat/completions|{nvidia_key}", nim_gen[0]))
         if gemini_key:
-            for gm in ["gemini-3.1-flash-lite", "gemini-3.5-flash-lite"]:
-                candidates.append((f"Gemini ({gm})", "gemini", gemini_key, gm))
+            candidates.append(("Gemini (gemini-3.6-flash)", "gemini", gemini_key, "gemini-3.6-flash"))
         if nvidia_key:
             for nm in nim_gen[1:]:
                 candidates.append((f"NVIDIA NIM ({nm})", "openai", f"https://integrate.api.nvidia.com/v1/chat/completions|{nvidia_key}", nm))
         if gemini_key:
-            for gm in ["gemini-3.5-flash", "gemini-3.8-flash"]:
+            for gm in ["gemini-3.1-flash-lite", "gemini-3.5-flash-lite"]:
                 candidates.append((f"Gemini ({gm})", "gemini", gemini_key, gm))
     else:
         if gemini_key:
@@ -323,8 +323,12 @@ def route_json_completion(
             msg = f"{label}: {str(exc)[:110]}"
             errors.append(msg)
             low = str(exc).lower()
-            if any(code in low for code in ("402", "404", "401", "resource_exhausted", "429", "504", "deadline_exceeded", "timed out")):
+            if any(code in low for code in ("402", "404", "401", "resource_exhausted", "429")):
                 _LLM_CIRCUIT[label] = False
+            elif any(code in low for code in ("504", "deadline_exceeded", "timed out")):
+                _TIMEOUT_COUNTS[label] = _TIMEOUT_COUNTS.get(label, 0) + 1
+                if _TIMEOUT_COUNTS[label] >= 2:
+                    _LLM_CIRCUIT[label] = False
             _record_tracker_failure(label, str(exc))
             safe_exc = re.sub(r"\berror\b", "status", str(exc)[:70], flags=re.IGNORECASE)
             log_print(f"  ℹ️ [LLM Router:{role}] Failover from {label} ({safe_exc})...")

@@ -321,7 +321,7 @@ def process_next_story(custom_topic: str | None = None, publish: bool = True) ->
         script_data = None
         critique_fb = ""
         llm_eval_score = 0.0
-        for script_attempt in range(1, 4):
+        for script_attempt in range(1, 5):
             try:
                 script_data = generate_viral_script(topic_data, critique_feedback=critique_fb, attempt=script_attempt)
                 script_data["episode"] = ep_num
@@ -342,7 +342,7 @@ def process_next_story(custom_topic: str | None = None, publish: bool = True) ->
                     RUN_TRACKER.record_stage_model("Script", prev_m, is_backup=prev_bk, retries=script_attempt - 1)
                 break
             except (QualityAuditError, AuditFailureV2) as s_err:
-                log_print(f"⚠️ [Script Rejection] Attempt {script_attempt}/3 failed: {s_err}")
+                log_print(f"⚠️ [Script Rejection] Attempt {script_attempt}/4 failed: {s_err}")
                 learn_from_rejection("Stage 2 Script/Critic", str(s_err), script_data=script_data)
                 sugg = getattr(s_err, "suggestion", "")
                 draft_lines = ""
@@ -362,10 +362,10 @@ def process_next_story(custom_topic: str | None = None, publish: bool = True) ->
                     item_name=f"Episode #{ep_num} Script",
                     reason=str(s_err),
                     attempt=script_attempt,
-                    max_attempts=3,
+                    max_attempts=4,
                     action="Refining script with exact critic feedback...",
                 )
-                if script_attempt == 3:
+                if script_attempt == 4:
                     raise
 
         # Alias beats to scenes cleanly
