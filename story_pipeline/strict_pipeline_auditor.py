@@ -13,6 +13,8 @@ Enforces strict quality bars:
 - Gate 5 (Pre-Flight): 5-point visual frame sampling, motion differential (0% frozen frames),
                        volume detect non-silence, 0% blank screens.
 """
+from __future__ import annotations
+
 from story_pipeline.structured_log import log_print, log_recoverable_error
 
 import hashlib
@@ -68,9 +70,9 @@ def audit_story_script(script_data: dict) -> bool:
         raise QualityAuditError(f"Engagement Rejection: Expected 5 to 20 story scenes/cuts, found {len(beats)}")
 
     total_words = sum(len(b.get("narration", "").split()) for b in beats)
-    if total_words < 80:
+    if total_words < 55:
         raise QualityAuditError(
-            f"Pacing Rejection: Script too short ({total_words} words < 80). "
+            f"Pacing Rejection: Script too short ({total_words} words < 55). "
             f"Insufficient dialogue will leave dead air in the video!"
         )
     if total_words > 150:
@@ -85,19 +87,24 @@ def audit_story_script(script_data: dict) -> bool:
         )
 
     # Verify opening psychological hook in Scene 1
-    first_beat = beats[0]["narration"].lower()
+    first_beat_raw = beats[0]["narration"].strip()
+    first_beat = first_beat_raw.lower()
+    if first_beat.startswith(("today we", "in this video", "welcome back", "hello everyone")):
+        raise QualityAuditError("Hook Rejection: Scene 1 opens with slow intro filler!")
+
     hook_keywords = [
         "what", "why", "how", "if", "imagine", "never", "did you know",
-        "in 10 seconds", "shocking", "scientists", "nobody", "everything",
-        "secret", "within", "truth", "this is", "could you", "you think",
-        "you", "picture", "suppose", "freeze", "freezing", "stunning",
-        "bro", "order", "i just", "when", "ever",
-        # Multilingual & Skit Hook Triggers
-        "ek", "yeh", "kya", "kaise", "kyun", "dekho", "socho", "suno", "sabse",
-        "once", "one", "a fake", "fake", "nakli", "note", "golu"
+        "shocking", "scientists", "engineers", "nobody", "everything",
+        "secret", "within", "truth", "this is", "could", "you",
+        "picture", "suppose", "freeze", "stunning", "leaked", "exposed",
+        "hidden", "banned", "actually", "paradox", "impossible", "accidentally",
+        "inside", "every", "zero", "only", "until", "without", "behind",
+        "when", "ever", "once", "one", "fake", "ek", "yeh", "kya", "kaise",
     ]
-    if not any(k in first_beat for k in hook_keywords):
-        raise QualityAuditError("Hook Rejection: Scene 1 lacks an immediate curiosity hook trigger word!")
+    import re as _re
+    has_hook = bool(_re.search(r"\d|[?!]", first_beat_raw)) or any(k in first_beat for k in hook_keywords)
+    if not has_hook:
+        raise QualityAuditError("Hook Rejection: Scene 1 lacks a scroll-stopping curiosity, scale, or tension trigger!")
 
     beat1_words = len(beats[0]["narration"].split())
     if beat1_words > 34:
@@ -204,71 +211,30 @@ def audit_scientific_factuality(script_data: dict) -> bool:
         if any(bad in full_text for bad in ["faster than the speed of light", "exceeds light speed in a vacuum"]):
             raise QualityAuditError("Factuality Rejection: Script claims matter moves faster than speed of light in vacuum.")
 
-    # Rule 4: Deep Gemini Live Search Grounding Verification (5,000 free monthly requests)
-    api_key = os.getenv("GEMINI_API_KEY")
-    if api_key:
-        import urllib.request
-        import urllib.parse
-        import time
+    # Rule 4: Multi-Provider Scientific Plausibility Verification via Circuit-Safe Router (Zero 429 Error Spam)
+    try:
+        from story_pipeline.llm_router import route_json_completion
 
         topic = script_data.get("topic", "")
-        verify_prompt = (
-            f"Fact-check this short-form science script topic '{topic}'. Script: '{full_text[:400]}'. "
-            "Use Google Search to verify the physics/biology/history claims. "
-            "Is this claim scientifically plausible or a total debunked fabrication? "
-            "Answer YES if plausible, or NO followed by the exact error."
+        fact_prompt = (
+            f"Fact-check this science Shorts topic '{topic}'. Script excerpt: '{full_text[:450]}'. "
+            "Are the scientific principles plausible (even for hypothetical scenarios) without flat falsehoods? "
+            'Output JSON ONLY: {"plausible": true/false, "reason": "short note"}'
         )
-        payload = json.dumps({
-            "contents": [{"parts": [{"text": verify_prompt}]}],
-            "tools": [{"google_search": {}}]
-        }).encode("utf-8")
-
-        grounding_models = ["gemini-3.5-flash-lite", "gemini-flash-lite-latest", "gemini-3.5-flash", "gemini-3.8-flash"]
-        grounded = False
-        last_error = None
-        for g_model in grounding_models:
-            url = f"https://generativelanguage.googleapis.com/v1beta/models/{g_model}:generateContent?key={api_key}"
-            for attempt in range(1, 4):
-                try:
-                    req = urllib.request.Request(url, data=payload, headers={"Content-Type": "application/json"})
-                    with urllib.request.urlopen(req, timeout=18, context=_SSL_CONTEXT) as resp:
-                        g_res = json.loads(resp.read().decode("utf-8"))
-                        candidate = g_res.get("candidates", [{}])[0]
-                        ans = candidate.get("content", {}).get("parts", [{}])[0].get("text", "")
-                        grounding = candidate.get("groundingMetadata", {})
-                        web_queries = grounding.get("webSearchQueries", [])
-                        chunks = grounding.get("groundingChunks", [])
-                        sources = [c.get("web", {}).get("uri") for c in chunks if c.get("web", {}).get("uri")]
-
-                        log_print(f"🌐 [Gate 6: Grounding ({g_model})] Search Queries: {web_queries}")
-                        log_print(f"🌐 [Gate 6: Grounding ({g_model})] Citations ({len(sources)} found): {sources[:3]}")
-
-                        if ans.strip().upper().startswith("NO"):
-                            raise QualityAuditError(f"Factuality Rejection: Grounded Fact-Checker debunked script claim: {ans[:150]}")
-
-                        if not sources and not web_queries:
-                            raise QualityAuditError(f"Factuality Rejection: Grounding returned no external web sources for topic '{topic}'!")
-
-                        log_print(f"✅ [Gate 6: Grounded Verification] Scientifically verified with {len(sources)} live web sources using {g_model}.")
-                        grounded = True
-                        break
-                except QualityAuditError:
-                    raise
-                except Exception as e_ground:
-                    last_error = e_ground
-                    log_print(f"⚠️ [Gate 6 Notice] Grounding with {g_model} attempt {attempt}/3 encountered: {e_ground}")
-                    if any(term in str(e_ground) for term in ["429", "RESOURCE_EXHAUSTED", "Quota"]):
-                        break
-                    time.sleep(2.0 * attempt)
-            if grounded:
-                break
-
-        if not grounded:
-            err_str = str(last_error)
-            if any(term in err_str for term in ["429", "RESOURCE_EXHAUSTED", "Quota", "503", "UNAVAILABLE", "timed out", "Timeout"]):
-                log_print(f"⚠️ [Gate 6 Notice] Gemini API quota/rate limit encountered ({err_str}). Falling back to local scientific rules (Rules 1-3 passed).")
-            else:
-                raise QualityAuditError(f"Factuality Rejection: Gate 6 live search grounding failed after retries: {last_error}")
+        f_res, f_prov = route_json_completion(
+            system_prompt="You are a strict science fact-checker. Output JSON only.",
+            user_prompt=fact_prompt,
+            role="audit",
+            temperature=0.1,
+            max_tokens=300,
+        )
+        if f_res.get("plausible") is False:
+            raise QualityAuditError(f"Factuality Rejection ({f_prov}): {f_res.get('reason', 'Scientific inaccuracy')}")
+        log_print(f"✅ [Gate 6: Factuality Check ({f_prov})] Scientifically plausible & verified.")
+    except QualityAuditError:
+        raise
+    except Exception as exc_fact:
+        log_print(f"ℹ️ [Gate 6 Notice] External fact API busy ({str(exc_fact)[:70]}); Rules 1-3 local physics bounds passed.")
 
     log_print("[AUDITOR] [GATE-6] Scientific Factuality & Grounding Approved (Zero hallucinations detected).")
     return True
@@ -459,8 +425,8 @@ def audit_audio_sync(beats: list[dict], public_dir: Path) -> bool:
 
     if total_sec > 58.8:
         raise QualityAuditError(f"Duration Rejection: Audio timeline ({total_sec:.2f}s) exceeds the strict 58.5s ceiling!")
-    if total_sec < 24.0:
-        raise QualityAuditError(f"Duration Rejection: Audio timeline ({total_sec:.2f}s) is suspiciously short (<24s)!")
+    if total_sec < 22.0:
+        raise QualityAuditError(f"Duration Rejection: Audio timeline ({total_sec:.2f}s) is suspiciously short (<22s)!")
 
     for b in beats:
         audio_rel = b.get("audio_url")

@@ -163,30 +163,78 @@ def generate_thematic_ambience(output_path: Path, category: str, duration: float
 
 
 def generate_full_soundtrack_arc(output_path: Path, category: str, duration: float = 58.0):
-    """Synthesizes a cohesive 3-act D-minor underscore arc (D2/A2/F3/C3) without muddy low-mid clashes."""
+    """
+    Synthesizes a 3-act cinematic D-minor film-score BGM (Dm -> Bb -> F -> C progression)
+    with detuned dark analog string pads, sub-bass groove, soft 16th hi-hat pulse, and headroom < 2.2kHz.
+    """
     num_samples = int(SAMPLE_RATE * duration)
     frames = bytearray()
+    random.seed(505)
+    lp_l = lp_r = 0.0
+    hat_lp = 0.0
+
+    # D-minor film-score progression: (root bass Hz, chord triad Hz tuple) cycling every 6.0s
+    progression = [
+        (73.42, (146.83, 174.61, 220.00)),  # Dm (D3, F3, A3)
+        (58.27, (116.54, 146.83, 174.61)),  # Bb (Bb2, D3, F3)
+        (87.31, (174.61, 220.00, 261.63)),  # F  (F3, A3, C4)
+        (65.41, (130.81, 164.81, 196.00)),  # C  (C3, E3, G3)
+    ]
+
     for i in range(num_samples):
         t = i / SAMPLE_RATE
-        # D2 (73.42) + A2 (110.0) + soft dark minor third F3 (174.61) pad swell
-        chord = (
-            math.sin(2.0 * math.pi * 73.42 * t) * 0.28
-            + math.sin(2.0 * math.pi * 110.0 * t) * 0.18
-            + math.sin(2.0 * math.pi * 174.61 * t) * (0.06 + 0.04 * math.sin(2.0 * math.pi * 0.12 * t))
-        )
-        if t < 16.0:
-            gain, perc = 0.52, 0.0
-        elif t < 38.0:
-            gain = 0.78
-            bp = (t - 16.0) % 0.5
-            perc = math.sin(2.0 * math.pi * 92.0 * bp) * math.exp(-bp * 22.0) * 0.28
+        bar_idx = int(t // 6.0) % len(progression)
+        bar_pos = (t % 6.0) / 6.0
+        bass_f, triad = progression[bar_idx]
+
+        # Smooth cross-bar chord amplitude swell (never harsh step clicks between chords)
+        chord_env = min(1.0, bar_pos * 12.0) * min(1.0, (1.0 - bar_pos) * 14.0 + 0.35)
+
+        # Warm detuned stereo string pad + fifths shimmer
+        pad_l = 0.0
+        pad_r = 0.0
+        for idx_n, f in enumerate(triad):
+            det = 1.0 + 0.003 * (idx_n - 1)
+            pad_l += math.sin(2.0 * math.pi * f * det * t) * 0.14
+            pad_r += math.sin(2.0 * math.pi * (f / det) * t) * 0.14
+            pad_l += math.sin(2.0 * math.pi * (f * 2.0) * t) * 0.04
+            pad_r += math.sin(2.0 * math.pi * (f * 2.0) * t) * 0.04
+
+        bass = math.sin(2.0 * math.pi * bass_f * t) * 0.24 * (0.7 + 0.3 * math.sin(2.0 * math.pi * 0.5 * t))
+
+        # 3-act intensity & brushed suspense percussion
+        if t < 12.0:
+            stage_gain, kick, hat = 0.62, 0.0, 0.0
+        elif t < 32.0:
+            stage_gain = 0.85
+            beat = t % 0.5
+            kick = math.sin(2.0 * math.pi * (78.0 * math.exp(-beat * 14.0)) * beat) * math.exp(-beat * 16.0) * 0.24
+            h_phase = t % 0.25
+            hat_n = (random.random() * 2.0 - 1.0) * math.exp(-h_phase * 48.0) * 0.10
+            hat_lp += 0.35 * (hat_n - hat_lp)
+            hat = hat_lp
         else:
-            gain = 0.90
-            bp = (t - 38.0) % 0.25
-            perc = math.sin(2.0 * math.pi * 68.0 * bp) * math.exp(-bp * 18.0) * 0.32
-        sig = clamp((chord + perc) * gain * 0.44)
-        sample = int(sig * 32767.0)
-        frames.extend(struct.pack("<hh", sample, sample))
+            stage_gain = 1.0
+            beat = t % 0.25
+            kick = math.sin(2.0 * math.pi * (62.0 * math.exp(-beat * 12.0)) * beat) * math.exp(-beat * 14.0) * 0.28
+            h_phase = t % 0.125
+            hat_n = (random.random() * 2.0 - 1.0) * math.exp(-h_phase * 55.0) * 0.12
+            hat_lp += 0.35 * (hat_n - hat_lp)
+            hat = hat_lp
+
+        # Gentle fade-in (0.4s) & fade-out tail (1.0s)
+        fade_io = min(1.0, t / 0.4) * min(1.0, max(0.0, (duration - t) / 1.0))
+
+        raw_l = (pad_l * chord_env + bass + kick + hat) * stage_gain
+        raw_r = (pad_r * chord_env + bass + kick + hat * 0.85) * stage_gain
+        # Warm analog lowpass filter keeping vocal mid/presence completely uncluttered
+        lp_l += 0.26 * (raw_l - lp_l)
+        lp_r += 0.26 * (raw_r - lp_r)
+
+        sig_l = clamp(math.tanh(lp_l * 1.15) * fade_io * 0.72)
+        sig_r = clamp(math.tanh(lp_r * 1.15) * fade_io * 0.72)
+        frames.extend(struct.pack("<hh", int(sig_l * 32767.0), int(sig_r * 32767.0)))
+
     write_wav(output_path, frames)
 
 

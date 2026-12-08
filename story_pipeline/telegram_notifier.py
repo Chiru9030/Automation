@@ -17,8 +17,33 @@ from dotenv import load_dotenv
 load_dotenv()
 
 
+def _humanize_reason(raw: str, max_len: int = 48) -> str:
+    """Converts verbose API tracebacks/JSON payloads into crisp 1-line mobile reasons."""
+    txt = (raw or "").strip().replace("\n", " ")
+    low = txt.lower()
+    if "429" in txt or "resource_exhausted" in low or "rate limit" in low:
+        return "Rate/Quota limit (429)"
+    if "503" in txt or "unavailable" in low or "high demand" in low:
+        return "High demand (503)"
+    if "504" in txt or "deadline" in low or "timed out" in low or "timeout" in low:
+        return "Timeout (504)"
+    if "402" in txt or "payment required" in low:
+        return "Paid tier required (402)"
+    if "404" in txt or "not found" in low:
+        return "Model unavailable (404)"
+    if "invalid_grant" in low or "expired or revoked" in low:
+        return "YouTube OAuth token expired"
+    if "zerogpu" in low or "maximum allowed" in low or "exceeded" in low:
+        return "HF ZeroGPU daily cap hit"
+    if "jsondecodeerror" in low or "valid json" in low:
+        return "Malformed JSON output"
+    if "weighted_score" in low or "strict critic" in low:
+        return txt[:max_len]
+    return txt[:max_len]
+
+
 class PipelineRunTracker:
-    """In-memory event and incident tracker for a single pipeline execution."""
+    """Structured per-stage telemetry tracker delivering one ultra-clean mobile card."""
 
     def __init__(self):
         self.reset()
@@ -29,16 +54,13 @@ class PipelineRunTracker:
         self.status: str = "SUCCESS"
         self.duration: float = 0.0
         self.size_mb: float = 0.0
-        self.voice: str = "Edge-TTS ChristopherNeural (Bass Boost)"
-        self.sfx: str = "Foley Dynamic Suite"
+        self.voice: str = "Edge-TTS AndrewNeural"
+        self.sfx: str = "D-Minor BGM + Stereo SFX"
         self.typography_style: str = "Hormozi Punch"
         self.link: str = "N/A"
-        self.models_used: dict[str, str] = {
-            "Topic/Script": "Gemini 3.8-Flash",
-            "Visuals": "FLUX.1-schnell / Pollinations / Procedural",
-            "Voice": "Edge-TTS ChristopherNeural",
-            "Render": "Fast Hardware-Accelerated H.264",
-        }
+        self.studio_link: str | None = None
+        self.models_used: dict[str, str] = {}
+        self.stage_meta: dict[str, dict] = {}
         self.failed_models: list[tuple[str, str]] = []
         self.failed_steps: list[tuple[str, str]] = []
         self.dispatched: bool = False
@@ -47,20 +69,37 @@ class PipelineRunTracker:
         self.topic = topic
         self.episode_num = episode_num
 
+    def record_stage_model(
+        self,
+        stage: str,
+        model_name: str,
+        is_backup: bool = False,
+        retries: int = 0,
+    ):
+        clean_name = model_name.strip()
+        self.models_used[stage] = clean_name
+        prev_retries = self.stage_meta.get(stage, {}).get("retries", 0)
+        self.stage_meta[stage] = {
+            "model": clean_name,
+            "is_backup": is_backup,
+            "retries": max(prev_retries, retries),
+        }
+
     def set_model_used(self, component: str, model_name: str):
-        self.models_used[component] = model_name
+        is_bk = any(w in model_name.lower() for w in ("backup", "fallback", "parallax", "sd-turbo", "pollinations", "unsplash"))
+        self.record_stage_model(component, model_name, is_backup=is_bk)
 
     def record_model_failure(self, model_name: str, reason: str):
-        clean_reason = reason.strip().replace("\n", " ")[:90]
-        # Avoid duplicate failure records
-        for m, _ in self.failed_models:
-            if m == model_name:
+        clean_reason = _humanize_reason(reason)
+        short_name = model_name.strip()[:30]
+        for m, r in self.failed_models:
+            if m == short_name and r == clean_reason:
                 return
-        self.failed_models.append((model_name, clean_reason))
+        self.failed_models.append((short_name, clean_reason))
 
     def record_step_failure(self, step_name: str, reason: str):
-        clean_reason = reason.strip().replace("\n", " ")[:90]
-        self.failed_steps.append((step_name, clean_reason))
+        clean_reason = _humanize_reason(reason, max_len=65)
+        self.failed_steps.append((step_name[:28], clean_reason))
 
     def set_metrics(
         self,
@@ -82,60 +121,52 @@ class PipelineRunTracker:
         self.typography_style = typography_style
 
     def build_report(self) -> str:
-        esc_topic = html.escape(self.topic or f"Episode #{self.episode_num}")[:70]
-        if self.status == "SUCCESS":
-            status_icon = "✅"
-        elif self.status == "QUOTA_EXCEEDED":
-            status_icon = "⚠️"
-        elif self.status == "BLOCKED":
-            status_icon = "🛑"
+        esc_topic = html.escape(self.topic or f"Episode #{self.episode_num}")[:68]
+        icon_map = {"SUCCESS": "✅", "QUOTA_EXCEEDED": "⏳", "BLOCKED": "🛑"}
+        status_icon = icon_map.get(self.status, "🚨")
+
+        # Short, crisp 1-line-per-stage mobile scorecard (guaranteed to fit Telegram 1024-char sendVideo caption)
+        stage_lines = []
+        total_retries = 0
+        ordered_stages = ["Topic", "Script", "Critic", "Visuals", "Voice", "Video", "Title Variant"]
+        seen_keys = set()
+        for key in ordered_stages + [k for k in self.models_used if k not in ordered_stages]:
+            if key in self.models_used and key not in seen_keys:
+                seen_keys.add(key)
+                meta = self.stage_meta.get(key, {})
+                badge = "🔄 Backup" if meta.get("is_backup") else "✅"
+                rt = int(meta.get("retries", 0))
+                total_retries += rt
+                rt_txt = f" ({rt} retry)" if rt == 1 else (f" ({rt} retries)" if rt > 1 else "")
+                m_val = html.escape(str(self.models_used[key])[:34])
+                stage_lines.append(f"• <b>{html.escape(key)}:</b> {badge} {m_val}{rt_txt}")
+        models_block = "\n".join(stage_lines[:7]) or "• Pending"
+
+        # Clean Failure & Retry summary (no verbose JSON noise)
+        fail_items = []
+        for m, r in self.failed_models[:3]:
+            fail_items.append(f"• {html.escape(m)}: {html.escape(r)}")
+        for s, r in self.failed_steps[:2]:
+            fail_items.append(f"• {html.escape(s)}: {html.escape(r)}")
+        fail_block = "\n".join(fail_items) if fail_items else "• None (All primary models clean)"
+
+        link_lines = []
+        if str(self.link).startswith("http"):
+            link_lines.append(f"▶ <b>Short:</b> {self.link}")
+            if getattr(self, "studio_link", None):
+                link_lines.append(f"🛠 <b>Studio:</b> {self.studio_link}")
         else:
-            status_icon = "🚨"
+            link_lines.append(f"🔗 <b>Status:</b> {html.escape(str(self.link)[:55])}")
 
-        models_lines = []
-        for stage, name in self.models_used.items():
-            models_lines.append(f"• <b>{stage}:</b> {html.escape(name[:50])}")
-        models_block = "\n".join(models_lines)
-
-        if self.failed_models:
-            f_mod_lines = [f"• <b>{html.escape(m[:25])}:</b> {html.escape(r[:60])}" for m, r in self.failed_models[:2]]
-            failed_models_block = "\n".join(f_mod_lines)
-        else:
-            failed_models_block = "• <i>None (All primary models operational)</i>"
-
-        if self.failed_steps:
-            f_step_lines = [f"• <b>{html.escape(s[:25])}:</b> {html.escape(r[:60])}" for s, r in self.failed_steps[:2]]
-            failed_steps_block = "\n".join(f_step_lines)
-        else:
-            failed_steps_block = "• <i>None (Zero step failures / 100% clean)</i>"
-
-        link_block = f"🔗 <b>Link:</b> {self.link}"
-        if getattr(self, "studio_link", None):
-            link_block += (
-                f"\n🎬 <b>Studio Manager:</b> {self.studio_link}\n"
-                f"ℹ️ <i>If public link says 'unavailable', open Studio Manager to verify privacy mode.</i>"
-            )
-
+        retry_summary = f" | 🔁 {total_retries} retries" if total_retries else ""
         report = (
-            f"🎬 <b>Episode #{self.episode_num} — {status_icon} {self.status}</b>\n"
-            f"━━━━━━━━━━━━━━━━━━━━━━\n"
-            f"🎯 <b>Topic:</b> {esc_topic}\n"
-            f"⏱️ <b>Duration:</b> {self.duration:.1f}s | 📦 <b>Size:</b> {self.size_mb:.1f} MB\n"
-            f"🎙️ <b>Voice:</b> {html.escape(self.voice[:35])}\n"
-            f"🔊 <b>SFX:</b> {html.escape(self.sfx[:35])}\n"
-            f"✨ <b>Typography:</b> {html.escape(self.typography_style[:35])}\n"
-            f"🛡️ <b>Audit:</b> Content, Quality, Relation, Clarity (Certified)\n"
-            f"━━━━━━━━━━━━━━━━━━━━━━\n"
-            f"🤖 <b>Models Used:</b>\n"
-            f"{models_block}\n"
-            f"━━━━━━━━━━━━━━━━━━━━━━\n"
-            f"⚠️ <b>Failed Models:</b>\n"
-            f"{failed_models_block}\n"
-            f"━━━━━━━━━━━━━━━━━━━━━━\n"
-            f"🔄 <b>Failed Steps & Retries:</b>\n"
-            f"{failed_steps_block}\n"
-            f"━━━━━━━━━━━━━━━━━━━━━━\n"
-            f"{link_block}"
+            f"🎬 <b>Ep #{self.episode_num} • {status_icon} {self.status}</b> ({self.duration:.1f}s | {self.size_mb:.1f}MB{retry_summary})\n"
+            f"🎯 {esc_topic}\n\n"
+            + "\n".join(link_lines)
+            + "\n\n📊 <b>Models (Primary / Backup)</b>\n"
+            + models_block
+            + "\n\n⚠️ <b>Failed / Fallback Log</b>\n"
+            + fail_block
         )
         return report
 
@@ -308,6 +339,11 @@ def send_unified_telegram_dispatch(video_path: Path | None = None) -> bool:
     RUN_TRACKER.dispatched = True
     report = RUN_TRACKER.build_report()
 
+    bot_token, chat_id = get_telegram_creds()
+    if not bot_token or not chat_id:
+        log_print("ℹ️ Telegram skipped: TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID missing in environment.")
+        return False
+
     buttons = None
     if RUN_TRACKER.link.startswith("http"):
         studio_url = getattr(RUN_TRACKER, "studio_link", "https://studio.youtube.com")
@@ -326,7 +362,7 @@ def send_unified_telegram_dispatch(video_path: Path | None = None) -> bool:
         }
 
     # 1. Try single dispatch with video + caption
-    if video_path and Path(video_path).exists() and RUN_TRACKER.status in ["SUCCESS", "QUOTA_EXCEEDED"]:
+    if video_path and Path(video_path).exists() and RUN_TRACKER.status in ["SUCCESS", "QUOTA_EXCEEDED", "AUTH_REQUIRED"]:
         log_print("📱 Sending single unified Telegram video with logging report caption...")
         success = send_telegram_video(
             Path(video_path),
@@ -359,6 +395,23 @@ def notify_quota_exceeded(
         "YouTube 24h upload limit reached (uploadLimitExceeded). Video certified & preserved in artifacts."
     )
     log_print(f"[RUN_TRACKER] YouTube upload quota reached for Ep #{episode_num}. Video saved to artifacts.")
+    return send_unified_telegram_dispatch(video_path=video_path)
+
+
+def notify_auth_required(
+    episode_num: int,
+    title: str,
+    duration: float,
+    size_mb: float,
+    reason: str = "YouTube OAuth token expired",
+    video_path: Path | None = None,
+) -> bool:
+    """Delivers single Telegram video preview when YouTube OAuth token requires renewal."""
+    RUN_TRACKER.set_topic(title, episode_num)
+    RUN_TRACKER.set_metrics(duration, size_mb, "OAuth Refresh Needed (Saved in Artifacts)")
+    RUN_TRACKER.status = "AUTH_REQUIRED"
+    RUN_TRACKER.record_model_failure("YouTube OAuth", reason)
+    log_print(f"[RUN_TRACKER] YouTube OAuth refresh required for Ep #{episode_num}. Video saved to artifacts.")
     return send_unified_telegram_dispatch(video_path=video_path)
 
 

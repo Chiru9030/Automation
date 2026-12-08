@@ -5,11 +5,17 @@ Generates 3 distinct viral thumbnail variants optimized for YouTube's native 'Te
 - Variant B (High-Tension Callout): Opening frame, neon yellow border, shocking badge
 - Variant C (Cinematic Focus): Climax revelation frame, cinematic vignette, bold center copy
 """
+from __future__ import annotations
+
 from story_pipeline.structured_log import log_print, log_recoverable_error
 
 import subprocess
 from pathlib import Path
-from PIL import Image, ImageDraw, ImageFont, ImageFilter
+try:
+    from PIL import Image, ImageDraw, ImageFont, ImageFilter
+except ImportError as exc:
+    log_recoverable_error("thumbnail_generator.pil", exc)
+    Image = ImageDraw = ImageFont = ImageFilter = None
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 VIDEO_APP_DIR = BASE_DIR / "video-app"

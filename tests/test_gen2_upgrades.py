@@ -10,6 +10,7 @@ import unittest
 from story_pipeline import quota_planner, self_trainer
 from story_pipeline.llm_router import extract_json_object
 from story_pipeline.strict_auditor_v2 import AuditFailure, gate1_script_structure
+from story_pipeline.telegram_notifier import PipelineRunTracker, _humanize_reason
 
 
 class Gen2UpgradeTests(unittest.TestCase):
@@ -83,6 +84,24 @@ class Gen2UpgradeTests(unittest.TestCase):
         }
         with self.assertRaises(AuditFailure):
             gate1_script_structure(bad_script)
+
+    def test_telegram_run_tracker_compact_mobile_report(self) -> None:
+        tracker = PipelineRunTracker()
+        tracker.set_topic("Why deep-sea vents glow before sunrise", 99)
+        tracker.record_stage_model("Topic", "News + NVIDIA (nemotron-3.5-lightning)", is_backup=False, retries=0)
+        tracker.record_stage_model("Script", "Gemini (gemini-3.5-flash)", is_backup=True, retries=2)
+        tracker.record_stage_model("Critic", "NVIDIA (nemotron-3.5-super-vl)", is_backup=False, retries=0)
+        tracker.record_model_failure("Pollinations Img", "HTTP Error 402: Payment Required")
+        tracker.set_metrics(34.5, 18.2, "https://youtube.com/shorts/abc123XYZ")
+        tracker.studio_link = "https://studio.youtube.com/video/abc123XYZ/edit"
+
+        report = tracker.build_report()
+        self.assertLess(len(report), 1000)
+        self.assertIn("🔄 Backup", report)
+        self.assertIn("(2 retries)", report)
+        self.assertIn("https://youtube.com/shorts/abc123XYZ", report)
+        self.assertIn("Paid tier required (402)", report)
+        self.assertEqual(_humanize_reason("invalid_grant: Token has been expired or revoked"), "YouTube OAuth token expired")
 
 
 if __name__ == "__main__":

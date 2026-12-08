@@ -51,23 +51,42 @@ def extract_json_object(raw_text: str) -> dict[str, Any]:
                 cleaned = cleaned.lstrip()[4:]
             cleaned = cleaned.strip()
 
+    start = cleaned.find("{")
+    end = cleaned.rfind("}")
+    last_err: Exception | None = None
+    if start != -1 and end > start:
+        snippet = re.sub(r",(\s*[}\]])", r"\1", cleaned[start : end + 1])
+        try:
+            data = json.loads(snippet)
+            if isinstance(data, dict):
+                return data
+        except json.JSONDecodeError as exc:
+            last_err = exc
+            try:
+                dec_obj, _ = json.JSONDecoder().raw_decode(cleaned[start:])
+                if isinstance(dec_obj, dict):
+                    return dec_obj
+            except json.JSONDecodeError as exc2:
+                last_err = exc2
+
     try:
         data = json.loads(cleaned)
         if isinstance(data, dict):
             return data
     except json.JSONDecodeError as exc:
-        log_recoverable_error("llm_router.extract_json_direct", exc)
+        last_err = exc
+    raise ValueError(f"Response did not contain a valid JSON object ({last_err}): {cleaned[:140]}")
 
-    start = cleaned.find("{")
-    end = cleaned.rfind("}")
-    if start != -1 and end > start:
-        snippet = cleaned[start : end + 1]
-        snippet = re.sub(r",(\s*[}\]])", r"\1", snippet)
-        data = json.loads(snippet)
-        if isinstance(data, dict):
-            return data
 
-    raise ValueError(f"Response did not contain a valid JSON object: {cleaned[:140]}")
+_LLM_CIRCUIT: dict[str, bool] = {}
+
+
+def _record_tracker_failure(model_label: str, reason: str) -> None:
+    try:
+        from story_pipeline.telegram_notifier import RUN_TRACKER
+        RUN_TRACKER.record_model_failure(model_label, reason)
+    except Exception as exc:
+        log_recoverable_error("llm_router.tracker", exc)
 
 
 def _call_openai_compatible(
@@ -79,7 +98,7 @@ def _call_openai_compatible(
     temperature: float = 0.7,
     max_tokens: int = 2048,
     expect_json: bool = True,
-    timeout: int = 28,
+    timeout: int = 30,
 ) -> str:
     """Calls any OpenAI-compatible chat/completions endpoint and returns message content."""
     payload: dict[str, Any] = {
@@ -91,7 +110,10 @@ def _call_openai_compatible(
         "temperature": temperature,
         "max_tokens": max_tokens,
     }
-    if expect_json and "pollinations" not in url:
+    if "nvidia.com" in url:
+        # Disable multi-thousand-token hidden reasoning for fast JSON compliance on Nemotron 3.5
+        payload["chat_template_kwargs"] = {"enable_thinking": False}
+    elif expect_json and "pollinations" not in url:
         payload["response_format"] = {"type": "json_object"}
 
     headers = {
@@ -108,11 +130,10 @@ def _call_openai_compatible(
     )
     with urllib.request.urlopen(req, timeout=timeout, context=_SSL_CONTEXT) as resp:
         data = json.loads(resp.read().decode("utf-8"))
-    content = (
-        data.get("choices", [{}])[0]
-        .get("message", {})
-        .get("content", "")
-    )
+    msg = data.get("choices", [{}])[0].get("message", {})
+    content = (msg.get("content") or "").strip()
+    if not content and msg.get("reasoning_content"):
+        content = str(msg["reasoning_content"]).strip()
     if not content:
         raise ValueError(f"Empty content from {url} ({model})")
     return content
@@ -126,7 +147,7 @@ def _call_gemini_text(
     temperature: float = 0.7,
     max_tokens: int = 4096,
     expect_json: bool = True,
-    timeout_ms: int = 16000,
+    timeout_ms: int = 18000,
 ) -> str:
     """Calls Google Gemini SDK with system instruction and timeout."""
     from google import genai
@@ -158,32 +179,66 @@ def _call_gemini_text(
 def _build_provider_candidates(role: str = "general") -> list[tuple[str, str, str, str]]:
     """
     Returns ordered (provider_label, kind, url_or_model, model_id) candidates.
-    Prioritizes Gemini -> NVIDIA NIM (Kimi/Nemotron) -> xAI Grok -> Kimi -> Groq -> OpenRouter -> Pollinations.
+    Cross-routes script generators and harsh critics so the same model doesn't self-grade.
     """
     candidates: list[tuple[str, str, str, str]] = []
-
     gemini_key = _clean_secret("GEMINI_API_KEY")
-    if gemini_key:
-        gemini_models = [
-            "gemini-3.1-flash-lite",
-            "gemini-3.5-flash-lite",
-            "gemini-3.5-flash",
-            "gemini-3.8-flash",
-            "gemma-4-31b-it",
-            "gemini-4-hydrogen",
-            "gemini-omni-flash-preview",
-        ]
-        for gm in gemini_models:
-            candidates.append((f"Gemini ({gm})", "gemini", gemini_key, gm))
-
     nvidia_key = _clean_secret("NVIDIA_API_KEY")
-    if nvidia_key:
-        for nm in [
-            "moonshotai/kimi-k2-instruct",
-            "nvidia/llama-3.3-nemotron-super-49b-v1.5",
-            "meta/llama-3.3-70b-instruct",
-        ]:
-            candidates.append((f"NVIDIA NIM ({nm})", "openai", f"https://integrate.api.nvidia.com/v1/chat/completions|{nvidia_key}", nm))
+
+    nim_audit = [
+        "nvidia/nemotron-3.5-super-vl-120b-a12b",
+        "nvidia/nemotron-3.5-lightning-30b-a3b",
+    ]
+    nim_gen = [
+        "nvidia/nemotron-3.5-lightning-30b-a3b",
+        "nvidia/nemotron-3.5-super-vl-120b-a12b",
+        "nvidia/nemotron-3.5-bolt-e4b",
+    ]
+    gem_fast = [
+        "gemini-3.1-flash-lite",
+        "gemini-3.5-flash-lite",
+        "gemini-3.5-flash",
+        "gemini-3.8-flash",
+    ]
+
+    if role == "audit":
+        if nvidia_key:
+            for nm in nim_audit:
+                candidates.append((f"NVIDIA NIM ({nm})", "openai", f"https://integrate.api.nvidia.com/v1/chat/completions|{nvidia_key}", nm))
+        if gemini_key:
+            for gm in gem_fast:
+                candidates.append((f"Gemini ({gm})", "gemini", gemini_key, gm))
+    elif role == "script_retry":
+        if gemini_key:
+            for gm in ["gemini-3.1-flash-lite", "gemini-3.5-flash-lite"]:
+                candidates.append((f"Gemini ({gm})", "gemini", gemini_key, gm))
+        if nvidia_key:
+            for nm in nim_gen:
+                candidates.append((f"NVIDIA NIM ({nm})", "openai", f"https://integrate.api.nvidia.com/v1/chat/completions|{nvidia_key}", nm))
+        if gemini_key:
+            candidates.append(("Gemini (gemini-3.5-flash)", "gemini", gemini_key, "gemini-3.5-flash"))
+    elif role == "script":
+        if nvidia_key:
+            candidates.append((f"NVIDIA NIM ({nim_gen[0]})", "openai", f"https://integrate.api.nvidia.com/v1/chat/completions|{nvidia_key}", nim_gen[0]))
+        if gemini_key:
+            for gm in ["gemini-3.1-flash-lite", "gemini-3.5-flash-lite"]:
+                candidates.append((f"Gemini ({gm})", "gemini", gemini_key, gm))
+        if nvidia_key:
+            for nm in nim_gen[1:]:
+                candidates.append((f"NVIDIA NIM ({nm})", "openai", f"https://integrate.api.nvidia.com/v1/chat/completions|{nvidia_key}", nm))
+        if gemini_key:
+            for gm in ["gemini-3.5-flash", "gemini-3.8-flash"]:
+                candidates.append((f"Gemini ({gm})", "gemini", gemini_key, gm))
+    else:
+        if gemini_key:
+            for gm in gem_fast[:2]:
+                candidates.append((f"Gemini ({gm})", "gemini", gemini_key, gm))
+        if nvidia_key:
+            for nm in nim_gen:
+                candidates.append((f"NVIDIA NIM ({nm})", "openai", f"https://integrate.api.nvidia.com/v1/chat/completions|{nvidia_key}", nm))
+        if gemini_key:
+            for gm in gem_fast[2:]:
+                candidates.append((f"Gemini ({gm})", "gemini", gemini_key, gm))
 
     xai_key = _clean_secret("XAI_API_KEY")
     if xai_key:
@@ -203,7 +258,6 @@ def _build_provider_candidates(role: str = "general") -> list[tuple[str, str, st
     if or_key:
         candidates.append(("OpenRouter Free (llama-3.3-70b)", "openai", f"https://openrouter.ai/api/v1/chat/completions|{or_key}", "meta-llama/llama-3.3-70b-instruct:free"))
 
-    # Free zero-key fallback via Pollinations OpenAI gateway
     candidates.append(("Pollinations Free (openai-fast)", "openai", "https://text.pollinations.ai/openai|", "openai-fast"))
     return candidates
 
@@ -217,13 +271,16 @@ def route_json_completion(
     validator: Any = None,
 ) -> tuple[dict[str, Any], str]:
     """
-    Executes a JSON completion across configured providers with validation & failover.
+    Executes a JSON completion across configured providers with circuit breaking & failover.
     Returns (parsed_json_dict, provider_label).
     """
     errors: list[str] = []
     candidates = _build_provider_candidates(role=role)
+    retries = 0
 
     for label, kind, target, model_id in candidates:
+        if not _LLM_CIRCUIT.get(label, True):
+            continue
         try:
             if kind == "gemini":
                 raw = _call_gemini_text(
@@ -251,12 +308,23 @@ def route_json_completion(
             data = extract_json_object(raw)
             if validator is not None:
                 validator(data)
+            try:
+                from story_pipeline.telegram_notifier import RUN_TRACKER
+                stage_key = {"topic": "Topic", "script": "Script", "script_retry": "Script", "audit": "Critic"}.get(role, role.title())
+                RUN_TRACKER.record_stage_model(stage_key, label, is_backup=(retries > 0), retries=retries)
+            except Exception as _exc:
+                log_recoverable_error("llm_router.stage_tracker", _exc)
             return data, label
         except Exception as exc:
+            retries += 1
             msg = f"{label}: {str(exc)[:110]}"
             errors.append(msg)
-            log_print(f"  ⚠️ [LLM Router:{role}] {msg}")
-            time.sleep(0.5)
+            low = str(exc).lower()
+            if any(code in low for code in ("402", "404", "401", "resource_exhausted", "429", "504", "deadline_exceeded", "timed out")):
+                _LLM_CIRCUIT[label] = False
+            _record_tracker_failure(label, str(exc))
+            log_print(f"  ℹ️ [LLM Router:{role}] Failover from {label} ({str(exc)[:70]})...")
+            time.sleep(0.35)
 
     raise RuntimeError(f"All {len(candidates)} LLM providers failed for role='{role}': " + " | ".join(errors[-4:]))
 
@@ -267,12 +335,42 @@ def route_vision_json_audit(
     temperature: float = 0.1,
 ) -> tuple[dict[str, Any] | None, str]:
     """
-    Multimodal vision audit using Gemini Omni / Flash Vision (or NVIDIA/Grok vision when key present).
+    Multimodal vision audit prioritizing NVIDIA Nemotron 3.5 Super VL 120B, with Gemini Vision failover.
     Returns (parsed_json_or_None, provider_label).
     """
     valid_paths = [p for p in image_paths if p and p.exists() and p.stat().st_size > 10_000]
     if not valid_paths:
         return None, "none"
+
+    nvidia_key = _clean_secret("NVIDIA_API_KEY")
+    if nvidia_key and _LLM_CIRCUIT.get("NVIDIA Vision (nemotron-3.5-super-vl-120b)", True):
+        try:
+            content_blocks: list[dict[str, Any]] = [{"type": "text", "text": prompt}]
+            for img_p in valid_paths[:4]:
+                b64 = base64.b64encode(img_p.read_bytes()).decode("ascii")
+                mime = "image/jpeg" if img_p.suffix.lower() in (".jpg", ".jpeg") else "image/png"
+                content_blocks.append({"type": "image_url", "image_url": {"url": f"data:{mime};base64,{b64}"}})
+            payload = {
+                "model": "nvidia/nemotron-3.5-super-vl-120b-a12b",
+                "messages": [{"role": "user", "content": content_blocks}],
+                "temperature": temperature,
+                "max_tokens": 512,
+                "chat_template_kwargs": {"enable_thinking": False},
+            }
+            req = urllib.request.Request(
+                "https://integrate.api.nvidia.com/v1/chat/completions",
+                data=json.dumps(payload).encode("utf-8"),
+                headers={"Authorization": f"Bearer {nvidia_key}", "Content-Type": "application/json"},
+            )
+            with urllib.request.urlopen(req, timeout=28, context=_SSL_CONTEXT) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            txt = (data.get("choices", [{}])[0].get("message", {}).get("content") or "").strip()
+            if txt:
+                return extract_json_object(txt), "NIM Vision (nemotron-3.5-vl-120b)"
+        except Exception as exc:
+            _LLM_CIRCUIT["NVIDIA Vision (nemotron-3.5-super-vl-120b)"] = False
+            _record_tracker_failure("NIM Vision 120B", str(exc))
+            log_recoverable_error("llm_router.vision_nvidia_120b", exc)
 
     gemini_key = _clean_secret("GEMINI_API_KEY")
     if gemini_key:
@@ -280,13 +378,16 @@ def route_vision_json_audit(
             from google import genai
             from google.genai import types
 
-            client = genai.Client(api_key=gemini_key, http_options=types.HttpOptions(timeout=25000))
+            client = genai.Client(api_key=gemini_key, http_options=types.HttpOptions(timeout=20000))
             parts: list[Any] = [prompt]
-            for img_p in valid_paths[:5]:
+            for img_p in valid_paths[:4]:
                 mime = "image/jpeg" if img_p.suffix.lower() in (".jpg", ".jpeg") else "image/png"
                 parts.append(types.Part.from_bytes(data=img_p.read_bytes(), mime_type=mime))
 
-            for gm in ["gemini-omni-flash-preview", "gemini-3.5-flash", "gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"]:
+            for gm in ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3.5-flash"]:
+                lbl = f"Gemini Vision ({gm})"
+                if not _LLM_CIRCUIT.get(lbl, True):
+                    continue
                 try:
                     resp = client.models.generate_content(
                         model=gm,
@@ -298,44 +399,40 @@ def route_vision_json_audit(
                         ),
                     )
                     if resp and resp.text:
-                        return extract_json_object(resp.text), f"Gemini Vision ({gm})"
+                        return extract_json_object(resp.text), lbl
                 except Exception as exc:
-                    log_print(f"  ⚠️ [Vision Audit] {gm} skipped: {str(exc)[:90]}")
+                    if any(c in str(exc).lower() for c in ("429", "resource_exhausted", "404")):
+                        _LLM_CIRCUIT[lbl] = False
+                    log_print(f"  ℹ️ [Vision Audit] Skipping {gm}: {str(exc)[:80]}")
         except Exception as exc:
             log_recoverable_error("llm_router.vision_gemini", exc)
 
-    # NVIDIA NIM / xAI Vision fallback if configured
-    for env_key, url, model in [
-        ("XAI_API_KEY", "https://api.x.ai/v1/chat/completions", "grok-4-fast"),
-        ("NVIDIA_API_KEY", "https://integrate.api.nvidia.com/v1/chat/completions", "meta/llama-3.2-90b-vision-instruct"),
-    ]:
-        api_key = _clean_secret(env_key)
-        if not api_key:
-            continue
+    xai_key = _clean_secret("XAI_API_KEY")
+    if xai_key:
         try:
-            content_blocks: list[dict[str, Any]] = [{"type": "text", "text": prompt}]
+            content_blocks = [{"type": "text", "text": prompt}]
             for img_p in valid_paths[:4]:
                 b64 = base64.b64encode(img_p.read_bytes()).decode("ascii")
                 mime = "image/jpeg" if img_p.suffix.lower() in (".jpg", ".jpeg") else "image/png"
                 content_blocks.append({"type": "image_url", "image_url": {"url": f"data:{mime};base64,{b64}"}})
             payload = {
-                "model": model,
+                "model": "grok-4-fast",
                 "messages": [{"role": "user", "content": content_blocks}],
                 "temperature": temperature,
-                "max_tokens": 600,
+                "max_tokens": 512,
                 "response_format": {"type": "json_object"},
             }
             req = urllib.request.Request(
-                url,
+                "https://api.x.ai/v1/chat/completions",
                 data=json.dumps(payload).encode("utf-8"),
-                headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+                headers={"Authorization": f"Bearer {xai_key}", "Content-Type": "application/json"},
             )
             with urllib.request.urlopen(req, timeout=25, context=_SSL_CONTEXT) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
             txt = data.get("choices", [{}])[0].get("message", {}).get("content", "")
             if txt:
-                return extract_json_object(txt), f"{env_key} ({model})"
+                return extract_json_object(txt), "xAI Vision (grok-4-fast)"
         except Exception as exc:
-            log_recoverable_error(f"llm_router.vision_{env_key}", exc)
+            log_recoverable_error("llm_router.vision_xai", exc)
 
     return None, "unavailable"

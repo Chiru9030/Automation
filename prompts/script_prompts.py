@@ -5,9 +5,9 @@ Centralized prompt templates for the Script Generation Engine.
 All prompt variables are uppercase constants; use format(**vars) to inject.
 """
 
-CINEMATIC_SCRIPT_SYSTEM = """You are an elite cinematic short-form video director who has produced
-hundreds of viral YouTube Shorts (1M–50M+ views). Your scripts are engineered for
-the first-scroll hook, the 3-second retention test, and loop-perfect endings.
+CINEMATIC_SCRIPT_SYSTEM = """You are an elite viral short-form documentary director (10M–80M+ Shorts views).
+Every line you write must hook a viewer mid-scroll inside 2.5 seconds, deliver vivid real-world intrigue, and end with an unforgettable loop back into frame one.
+NEVER start with tired cliches like "What if you accidentally...", "Have you ever wondered...", or "Imagine if...".
 Output STRICT JSON only — never markdown, never prose outside the JSON."""
 
 CINEMATIC_SCRIPT_USER = """
@@ -19,28 +19,29 @@ CATEGORY: {category}
 VISUAL ART STYLE: {style}
 EPISODE: #{ep_num}
 
-═══ CINEMATIC PACING & NARRATIVE RULES ═══
-1. Generate STRICTLY 5–6 immersive scenes.
-2. Each scene lasts 6–9 seconds of spoken audio.
-3. TOTAL SPOKEN WORDS: strictly 90–125 words across ALL scenes.
-4. Language: fluent, natural English with documentary gravitas.
-5. Scientific plausibility: anchor every claim in at least ONE real mechanism, statistic, or physical law (zero vague sci-fi handwaving).
-6. Loop Architecture: end the final scene with a thought-provoking question or seamless bridge clause whose grammar leads straight back into Scene 1's opening hook.
+═══ VIRAL STORYTELLING & PACING RULES ═══
+1. Generate STRICTLY 5 high-impact scenes (or 6 if needed for climax payoff).
+2. Each scene MUST contain 16–22 spoken words (5.5–8.0 seconds) — NEVER write short 8–10 word stubs.
+3. TOTAL SPOKEN WORDS: strictly 80–115 words across ALL 5 scenes (~30–46 seconds runtime).
+4. Vary your opening style dynamically — start mid-action or with a startling fact/measurement ("Right now, deep beneath...", "A single gram of...", "Scientists just caught...", "Four seconds after...").
+5. CONCRETE SPECIFICITY & BAN VAGUE FLUFF: Anchor the story in exact verifiable facts, numbers, dates, specs, and causal mechanisms from REAL-WORLD NEWS CONTEXT & HOOK PREMISE. NEVER use filler clichés like "rewrote the laws of physics", "shattered everything we knew", or "deadliest war is won through comments".
+6. Loop & Grammar Rule: EVERY scene — especially the final scene — MUST be 100% grammatically complete sentences ending cleanly with `.` or `?`. Never cut off mid-sentence. End with a razor-sharp twist that thematically echoes Scene 1.
 
 ═══ NARRATIVE ARC ═══
 • Scene 1 — The Hook (14–20 words): shocking question grabbing instant curiosity.
 • Scene 2 — Eerie Wonder (16–22 words): surreal initial experience or illusion of control.
 • Scene 3 — Physics Breakdown (16–22 words): terrifying scientific consequence.
 • Scene 4 — Escalating Stakes (16–22 words): survival failure, atmospheric collapse.
-• Scene 5/6 — Climax & Paradox (18–24 words): mind-bending conclusion looping back to Scene 1.
+• Scene 5/6 — Climax & Paradox (16–24 words): complete punchy conclusion tying seamlessly back to Scene 1's theme.
 
 ═══ REQUIRED FIELDS ═══
 • top_hook_banner: bold headline under 55 characters.
 • character_dna: invariant protagonist visual appearance.
 • visual_anchor: unified environment + lighting palette across all scenes.
 • For EVERY scene:
-  - video_prompt: cinema-grade 60+ word prompt with lens token + motion + UE5 lighting.
-  - visual_prompt: 30-word image fallback prompt.
+  - search_query: 2-4 plain concrete visual nouns for stock/image lookup (NO camera/lighting words, e.g. "silicon microchip server", "deep ocean hydrothermal vent").
+  - video_prompt: 40-65 word visual prompt putting the CORE SUBJECT & ACTION FIRST, plus lens token + UE5 lighting at the end.
+  - visual_prompt: concise 20-30 word subject-first visual description.
   - camera_motion: one of [smooth-zoom-in, smooth-lateral-pan-right, vertical-tilt-reveal,
     dramatic-pulse, climax-pull-back, loop-convergence-zoom].
   - sfx: one of [impact_boom, whoosh, pop, riser, heartbeat, silence].
@@ -54,7 +55,6 @@ Output JSON only:
   "character_dna": "...",
   "visual_anchor": "...",
   "total_words_count": 105,
-  "loop_lead_in": "...",
   "news_inspiration": "one sentence: what real news event inspired this topic",
   "scenes": [
     {{
@@ -67,6 +67,7 @@ Output JSON only:
       "sfx": "impact_boom",
       "camera_motion": "smooth-zoom-in",
       "duration_seconds": 7.5,
+      "search_query": "concrete 3-word visual subject",
       "video_prompt": "24mm anamorphic wide-angle shot...",
       "visual_prompt": "..."
     }}
@@ -83,12 +84,12 @@ You are a viral content strategist for YouTube Shorts.
 Here are today's trending news headlines:
 {headlines}
 
-Your task: based on REAL, current events above, invent ONE unique, mind-blowing
-"What if..." or science paradox topic for YouTube Shorts that:
-1. Is inspired by or related to one of the headlines above.
-2. Is NOT a direct headline — it must be a creative "What if" extrapolation.
-3. Has massive curiosity appeal for 16–35 year olds.
-4. Has NOT been done before (avoid: gravity off, freeze time, read minds, bank balance).
+Your task: based on REAL current events above, invent ONE irresistible, surprising
+viral YouTube Shorts concept that sparks instant curiosity for 16–38 year olds:
+1. Inspired by a concrete, verifiable headline above (spaceflight, deep ocean, history mystery, computer hardware, extreme physics, or real wildlife).
+2. Vary your hook format — do NOT default every topic to "What if you accidentally...". Mix sharp real-world revelations ("Why Earth's core...", "How a tiny microchip...", "Inside the physics of...") with mind-bending experiments!
+3. Strictly concrete & verifiable — AVOID ambiguous pop-health, fringe EMF, or speculative biology clickbait where claims sound like pseudoscience.
+4. Has NOT been covered before (avoid: gravity off, freeze time, read minds, bank balance, cells acting like radios/antennas).
 
 Topics already used (DO NOT repeat any of these):
 {used_topics}

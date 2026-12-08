@@ -47,7 +47,6 @@ RSS_FEEDS = [
     ("Hacker News",              "https://news.ycombinator.com/rss"),
     ("TechCrunch",               "https://techcrunch.com/feed/"),
     ("NASA News",                "https://www.nasa.gov/feed/"),
-    ("Science Daily",            "https://www.sciencedaily.com/rss/all.xml"),
 ]
 
 HEADERS = {
@@ -56,7 +55,7 @@ HEADERS = {
 }
 
 
-def _fetch_rss(url: str, timeout: int = 8) -> list[str]:
+def _fetch_rss(url: str, timeout: int = 5) -> list[str]:
     try:
         req = urllib.request.Request(url, headers=HEADERS)
         with urllib.request.urlopen(req, timeout=timeout, context=_SSL_CONTEXT) as resp:
@@ -171,7 +170,8 @@ def generate_news_grounded_topic(
             log_print(f"  📰 [NewsEngine] Grounded in headline: '{data['news_source_headline']}'")
         try:
             from story_pipeline.telegram_notifier import RUN_TRACKER
-            RUN_TRACKER.set_model_used("Topic", f"News + {provider}")
+            is_bk = bool(RUN_TRACKER.stage_meta.get("Topic", {}).get("is_backup", False))
+            RUN_TRACKER.record_stage_model("Topic", f"News + {provider}", is_backup=is_bk)
         except Exception as exc:
             log_recoverable_error("news_trend_engine.run_tracker", exc)
         return data
@@ -202,4 +202,9 @@ def _fallback_topic(ep_num: int, used_topics: list[str], fallback_pool: Optional
     chosen["episode"] = ep_num
     chosen["news_source_headline"] = "Curated viral pool fallback"
     chosen["viral_angle"] = "High curiosity gap + science impact"
+    try:
+        from story_pipeline.telegram_notifier import RUN_TRACKER
+        RUN_TRACKER.record_stage_model("Topic", "Curated Pool (Fallback)", is_backup=True, retries=1)
+    except Exception as exc:
+        log_recoverable_error("news_trend_engine.fallback_tracker", exc)
     return chosen

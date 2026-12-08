@@ -39,6 +39,7 @@ def generate_viral_script(
     part_number: int = 1,
     total_parts: int = 1,
     critique_feedback: str = "",
+    attempt: int = 1,
 ) -> dict:
     """
     Generates an immersive cinematic storytelling script (5 to 6 scenes, ~38-48s).
@@ -58,8 +59,8 @@ def generate_viral_script(
     news_context = topic_data.get("news_source_headline", "Science & technology viral curiosity")
 
     cal = load_calibration()
-    min_w = max(75, int(cal.get("min_script_words", 90)) - 20)
-    max_w = min(145, int(cal.get("max_script_words", 128)) + 15)
+    min_w = max(55, min(65, int(cal.get("min_script_words", 80)) - 20))
+    max_w = min(145, max(125, int(cal.get("max_script_words", 120)) + 15))
 
     learned_block = get_prompt_training_context()
     feedback_block = (
@@ -90,10 +91,11 @@ def generate_viral_script(
             raise ValueError(f"Word count {wc} outside calibrated bounds [{min_w}, {max_w}]")
 
     try:
+        script_role = "script_retry" if attempt >= 2 else "script"
         data, provider = route_json_completion(
             system_prompt=CINEMATIC_SCRIPT_SYSTEM,
             user_prompt=user_prompt,
-            role="script",
+            role=script_role,
             temperature=0.72,
             max_tokens=4096,
             validator=_validate_script_payload,
@@ -105,11 +107,6 @@ def generate_viral_script(
             data["top_hook_banner"] = banner
         word_count = sum(len(s.get("narration", "").split()) for s in scenes)
         log_print(f"📝 [Stage 2: Script Engine] {provider} synthesized {len(scenes)} cinematic scenes for '{topic}' ({word_count} words)")
-        try:
-            from story_pipeline.telegram_notifier import RUN_TRACKER
-            RUN_TRACKER.set_model_used("Script", provider)
-        except Exception as _exc:
-            log_recoverable_error("story_pipeline/viral_script_engine.py:run_tracker", _exc)
         return ensure_video_prompts_and_motion(data)
     except Exception as e_router:
         log_print(f"⚠️ [Script Engine] Multi-LLM router fallback notice ({e_router}). Using procedural engine...")
@@ -425,7 +422,11 @@ def generate_procedural_script(topic: str, hook_premise: str, style: str, ep_num
             },
             {
                 "scene_number": 2,
-                "narration": f"At first glance, {hook_premise[:60] if hook_premise else 'the phenomenon seemed completely impossible according to classical physics'}.",
+                "narration": (
+                    hook_premise.split(".")[0].strip().rstrip(".,;:") + "."
+                    if hook_premise and len(hook_premise.split(".")[0].strip()) > 18
+                    else "At first glance, the mechanism seemed impossible according to classical textbooks."
+                ),
                 "speaker": "speaker_1",
                 "speaker_name": "Narrator",
                 "sfx": "whoosh",

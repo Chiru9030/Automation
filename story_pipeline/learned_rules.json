@@ -1,17 +1,20 @@
 {
   "avoid_patterns": [
-    "Never start Scene 1 without an immediate curiosity hook trigger word in the first 5 words.",
-    "Keep spoken script total strictly between 92 and 125 words so pacing stays punchy under 50 seconds.",
+    "Never open with slow filler ('Today we...', 'In this video...') \u2014 hit immediate tension or discovery on word 1.",
+    "Keep spoken script total strictly between 75 and 125 words so pacing stays punchy under 50 seconds.",
     "Keep identical character_dna and visual_anchor tokens across all 5-6 scenes to prevent subject drift.",
     "Never include watermark words, logos, or text badges in visual_prompt / video_prompt.",
     "Tighten phrasing: keep total spoken words <= 118 to guarantee <55s duration.",
-    "Open Scene 1 with an urgent second-person 'What if...' or shocking premise under 22 words.",
-    "Ensure natural punctuation without ellipsis pauses so edge-tts emits clean word boundaries."
+    "Ensure natural punctuation without ellipsis pauses so edge-tts emits clean word boundaries.",
+    "Repeat the protagonist's exact clothing/features (character_dna) in every scene video_prompt.",
+    "Every video_prompt must specify bold camera movement plus moving foreground elements (sparks, waves, debris).",
+    "Anchor every claim in concrete facts/numbers and tie Scene 5 cleanly back to Scene 1 on 'The acoustic signature of tuberculosis: Wh'.",
+    "Open Scene 1 with an immediate stakes-first discovery, paradox, or tension fact under 18 words (no slow throat-clearing)."
   ],
   "winning_patterns": [
-    "Use a concrete 'What if...' physics/biology scenario anchored in current science headlines.",
+    "Rotate scroll-stopping hooks: startling real discovery, hidden design flaw, counter-intuitive body/history fact, or extreme physics paradox.",
     "Pair specific optical lens framing (24mm anamorphic, 35mm macro, 10mm ultra-wide) with kinetic motion verbs."
   ],
   "best_episodes": [],
-  "updated_utc": "2026-12-04T18:57:30.789839+00:00"
+  "updated_utc": "2026-12-08T19:35:07.984864+00:00"
 }

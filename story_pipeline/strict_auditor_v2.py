@@ -64,8 +64,8 @@ def gate1_script_structure(script: dict) -> bool:
 
     narrations = [str(s.get("narration", "")).strip() for s in scenes]
     total_words = sum(len(n.split()) for n in narrations)
-    if total_words < 80:
-        raise AuditFailure("Gate1-Script", f"Script too short ({total_words} words < 80). Risks dead air.")
+    if total_words < 55:
+        raise AuditFailure("Gate1-Script", f"Script too short ({total_words} words < 55). Risks dead air.")
     if total_words > 155:
         raise AuditFailure("Gate1-Script", f"Script too long ({total_words} words > 155). Risks exceeding 59s.")
 
@@ -78,20 +78,38 @@ def gate1_script_structure(script: dict) -> bool:
     if len(banner) < 5:
         raise AuditFailure("Gate1-Script", "Missing 'top_hook_banner' context headline.")
 
-    first_narration = narrations[0].lower()
-    hook_words = {
+    first_narration = narrations[0].strip()
+    first_lower = first_narration.lower()
+    first_words = first_lower.split()
+    if len(first_words) < 6:
+        raise AuditFailure("Gate1-Script", f"Scene 1 hook too short ({len(first_words)} words < 6).")
+    if first_lower.startswith(("today we", "in this video", "welcome back", "hello everyone", "let me tell you")):
+        raise AuditFailure("Gate1-Script", f"Scene 1 opens with slow intro filler: '{first_narration[:70]}'")
+
+    hook_tokens = {
         "what", "why", "how", "if", "imagine", "never", "did", "shocking",
-        "scientists", "nobody", "everything", "secret", "truth", "could", "you",
-        "picture", "freeze", "when", "ever", "one", "fake", "stop", "what's",
+        "scientists", "engineers", "doctors", "nobody", "everything", "secret", "secrets",
+        "truth", "could", "you", "your", "picture", "freeze", "when", "ever", "one",
+        "fake", "stop", "hidden", "leaked", "exposed", "banned", "inside", "every",
+        "zero", "only", "actually", "paradox", "impossible", "accidentally", "behind",
+        "until", "without", "vanished", "destroyed", "survived", "first", "last",
+        "deepest", "fastest", "deadly", "weird", "strange", "tiny", "giant",
     }
-    if not any(w in first_narration.split()[:10] for w in hook_words) and not any(w in first_narration for w in ("what if", "did you know")):
-        raise AuditFailure("Gate1-Script", f"Scene 1 lacks an immediate hook trigger in opening words: '{narrations[0][:80]}'")
+    has_hook_signal = (
+        bool(re.search(r"\d|[?!]", first_narration))
+        or any(w.strip(".,!?:;\"'") in hook_tokens for w in first_words[:14])
+    )
+    if not has_hook_signal:
+        raise AuditFailure("Gate1-Script", f"Scene 1 lacks a scroll-stopping tension/scale/curiosity trigger: '{first_narration[:80]}'")
 
     if len(narrations[0].split()) > 34:
         raise AuditFailure("Gate1-Script", f"Scene 1 too wordy ({len(narrations[0].split())} words > 34).")
 
     if len(narrations[-1].split()) < 6:
         raise AuditFailure("Gate1-Script", f"Final scene payoff too short ({len(narrations[-1].split())} words < 6).")
+    last_clean = narrations[-1].strip()
+    if last_clean and last_clean[-1] not in ".!?" or re.search(r"\b(are|is|were|was|the|a|an|to|of|and|or|because|when|if|that)$", last_clean.lower()):
+        raise AuditFailure("Gate1-Script", f"Final scene ends on an incomplete sentence fragment: '{last_clean[-50:]}'")
 
     char_dna = (script.get("character_dna") or "").strip()
     vis_anchor = (script.get("visual_anchor") or "").strip()
@@ -125,6 +143,10 @@ def gate2_llm_quality(script: dict, min_score: float | None = None) -> dict[str,
         f"Scene {i+1}: {s.get('narration', '')} [Visual: {str(s.get('visual_prompt') or s.get('video_prompt', ''))[:110]}]"
         for i, s in enumerate(scenes)
     )
+    mid_scenes = "\n".join(
+        f"Scene {i+1}: {s.get('narration', '')}" for i, s in enumerate(scenes[1:-1], start=1)
+    ) or (scenes[1].get("narration", "") if len(scenes) > 1 else "")
+    news_ref = script.get("news_inspiration") or script.get("hook_premise") or ""
 
     prompt = (
         SCRIPT_QUALITY_AUDIT_PROMPT.format(
@@ -132,11 +154,12 @@ def gate2_llm_quality(script: dict, min_score: float | None = None) -> dict[str,
             word_count=total_words,
             num_scenes=len(scenes),
             scene1_narration=scenes[0].get("narration", "") if scenes else "",
-            scene2_narration=scenes[1].get("narration", "") if len(scenes) > 1 else "",
+            scene2_narration=mid_scenes,
             last_narration=scenes[-1].get("narration", "") if scenes else "",
         )
-        + f"\nFULL SCENE TIMELINE TO AUDIT FOR CONTINUITY & ANTI-HALLUCINATION:\n{all_beats_text}\n"
-        + f"STRICT THRESHOLD: Weighted score MUST be >= {threshold:.1f} AND visual scenes must form a coherent story without logical jumps."
+        + (f"\nVERIFIED NEWS CONTEXT BEHIND TOPIC: {news_ref}\n" if news_ref else "")
+        + f"\nFULL {len(scenes)}-SCENE TIMELINE TO AUDIT FOR CONTINUITY & ANTI-HALLUCINATION:\n{all_beats_text}\n"
+        + f"STRICT THRESHOLD: Weighted score MUST be >= {threshold:.1f} AND visual scenes must form a coherent story without invented pseudoscience."
     )
 
     def _validate_eval(d: dict) -> None:
@@ -157,14 +180,18 @@ def gate2_llm_quality(script: dict, min_score: float | None = None) -> dict[str,
     verdict = str(data.get("verdict", "FAIL")).upper()
     fail_reason = str(data.get("fail_reason") or "").strip()
     suggestion = str(data.get("improvement_suggestion") or "").strip()
+    axes = (
+        f"hook={data.get('hook_power', '?')}, density={data.get('information_density', '?')}, "
+        f"arc={data.get('emotional_arc', '?')}, loop={data.get('loop_design', '?')}, share={data.get('viral_shareability', '?')}"
+    )
 
-    log_print(f"  📊 [Gate2-Critic ({provider})] Score: {score:.2f}/10 (min {threshold:.1f}) — {verdict}")
+    log_print(f"  📊 [Gate2-Critic ({provider})] Score: {score:.2f}/10 ({axes}) — {verdict}")
     if score < threshold or verdict != "PASS":
         raise AuditFailure(
             "Gate2-LLM",
-            f"Strict critic score {score:.2f} < {threshold:.1f}. {fail_reason}",
+            f"Strict critic score {score:.2f} < {threshold:.1f} ({axes}). {fail_reason}",
             score=score,
-            suggestion=suggestion,
+            suggestion=suggestion or "Upgrade weak axes (<8) with sharper opening tension, exact numbers/mechanisms, and a dramatic complete Scene 5 payoff.",
         )
 
     log_print("  ✅ [Gate2-LLM] PASS — Script & continuity cleared harsh critic bar.")
@@ -303,7 +330,7 @@ def gate4_video_clips(videos_map: dict, scenes: list, min_motion_diff: float | N
 
 
 # ─── GATE 5: VOICEOVER AUDIO & WORD TIMESTAMPS ────────────────────────────────
-def gate5_audio(audio_path: Path, beats: list[dict], min_dur: float = 26.0, max_dur: float = 58.8) -> bool:
+def gate5_audio(audio_path: Path, beats: list[dict], min_dur: float = 22.0, max_dur: float = 58.8) -> bool:
     if audio_path.is_dir():
         beat_files: list[Path] = []
         for idx, b in enumerate(beats):

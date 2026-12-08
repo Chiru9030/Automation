@@ -24,10 +24,10 @@ LEARNED_RULES_FILE = BASE_DIR / "story_pipeline" / "learned_rules.json"
 EPISODE_SCORES_FILE = BASE_DIR / "story_pipeline" / "episode_scores.jsonl"
 
 DEFAULT_CALIBRATION: dict[str, Any] = {
-    "max_script_words": 128,
-    "min_script_words": 92,
+    "max_script_words": 120,
+    "min_script_words": 80,
     "image_retry_delay_seconds": 25,
-    "primary_gemini_model": "gemini-3.5-flash",
+    "primary_gemini_model": "gemini-3.5-flash-lite",
     "audio_speed_rate": "-2%",
     "strict_llm_min_score": 7.5,
     "video_min_motion_diff": 3.5,
@@ -38,13 +38,13 @@ DEFAULT_CALIBRATION: dict[str, Any] = {
 
 DEFAULT_RULES: dict[str, Any] = {
     "avoid_patterns": [
-        "Never start Scene 1 without an immediate curiosity hook trigger word in the first 5 words.",
-        "Keep spoken script total strictly between 92 and 125 words so pacing stays punchy under 50 seconds.",
+        "Never open with slow filler ('Today we...', 'In this video...') — hit immediate tension or discovery on word 1.",
+        "Keep spoken script total strictly between 75 and 125 words so pacing stays punchy under 50 seconds.",
         "Keep identical character_dna and visual_anchor tokens across all 5-6 scenes to prevent subject drift.",
         "Never include watermark words, logos, or text badges in visual_prompt / video_prompt.",
     ],
     "winning_patterns": [
-        "Use a concrete 'What if...' physics/biology scenario anchored in current science headlines.",
+        "Rotate scroll-stopping hooks: startling real discovery, hidden design flaw, counter-intuitive body/history fact, or extreme physics paradox.",
         "Pair specific optical lens framing (24mm anamorphic, 35mm macro, 10mm ultra-wide) with kinetic motion verbs.",
     ],
     "best_episodes": [],
@@ -130,22 +130,22 @@ def learn_from_rejection(gate_name: str, reason: str, script_data: dict | None =
 
     new_rule: str | None = None
     if "too short" in low or "pacing rejection" in low:
-        cal["min_script_words"] = max(92, int(cal.get("min_script_words", 92)) + 4)
+        cal["min_script_words"] = max(72, min(85, int(cal.get("min_script_words", 80)) + 2))
         new_rule = f"Increase narration richness: ensure total word count >= {cal['min_script_words']} across 5-6 scenes."
     elif "too long" in low or "exceed" in low:
-        cal["max_script_words"] = min(125, int(cal.get("max_script_words", 128)) - 4)
+        cal["max_script_words"] = min(122, int(cal.get("max_script_words", 120)) - 4)
         new_rule = f"Tighten phrasing: keep total spoken words <= {cal['max_script_words']} to guarantee <55s duration."
     elif "hook" in low:
-        new_rule = "Open Scene 1 with an urgent second-person 'What if...' or shocking premise under 22 words."
+        new_rule = "Open Scene 1 with an immediate stakes-first discovery, paradox, or tension fact under 18 words (no slow throat-clearing)."
     elif "continuity" in low or "dna" in low:
         new_rule = "Repeat the protagonist's exact clothing/features (character_dna) in every scene video_prompt."
-    elif "frozen" in low or "motion" in low or "diff=" in low:
+    elif "frozen" in low or "diff=" in low or ("clip" in low and "motion" in low):
         new_rule = "Every video_prompt must specify bold camera movement plus moving foreground elements (sparks, waves, debris)."
     elif "sync" in low or "subtitle" in low or "marginv" in low:
         new_rule = "Ensure natural punctuation without ellipsis pauses so edge-tts emits clean word boundaries."
-    elif "quality score" in low and script_data:
+    elif ("quality score" in low or "strict critic score" in low) and script_data:
         topic = script_data.get("title") or script_data.get("episode_title") or "recent script"
-        new_rule = f"Raise hook contrast and causal escalation; avoid vague filler on topics like '{str(topic)[:45]}'."
+        new_rule = f"Anchor every claim in concrete facts/numbers and tie Scene 5 cleanly back to Scene 1 on '{str(topic)[:42]}'."
 
     if new_rule:
         avoid = [a for a in rules.get("avoid_patterns", []) if a != new_rule]

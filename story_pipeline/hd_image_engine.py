@@ -12,6 +12,9 @@ If all models fail, execution is halted by the Zero-Upload Safety Guard.
 """
 from __future__ import annotations
 
+import warnings
+warnings.filterwarnings("ignore", message=".*torch_dtype.*")
+
 from story_pipeline.structured_log import log_print, log_recoverable_error
 
 import base64
@@ -60,6 +63,67 @@ LOCAL_SD_TURBO_ACTIVE = True
 
 _SD_TURBO_PIPE = None
 _SD_TURBO_LOCK = threading.Lock()
+_USED_UNSPLASH_IDS: set[str] = set()
+
+
+def _strip_camera_boilerplate(text: str) -> str:
+    """Strips camera lens, resolution, and renderer filler so CLIP & Unsplash focus on actual subjects."""
+    cleaned = re.sub(
+        r"\b(?:\d+mm|anamorphic|ultra[- ]wide|wide[- ]angle|macro\s+lens|prime\s+lens|cinema\s+lens|"
+        r"telephoto|low[- ]angle\s+perspective|high[- ]contrast|shallow\s+depth\s+of\s+field|"
+        r"unreal\s+engine\s*\d*|octane\s+render|ray[- ]tracing|ray[- ]traced|subsurface\s+scattering|"
+        r"volumetric\s+atmospheric\s+god\s+rays|volumetric\s+lighting|arri\s+alexa\s*\d*|"
+        r"photorealistic|hyper[- ]realistic|vertical\s+9:16|8k\s+resolution|8k|4k|masterpiece|"
+        r"award[- ]winning\s+cinematography|cinematic\s+photograph)\b",
+        " ",
+        text or "",
+        flags=re.IGNORECASE,
+    )
+    return re.sub(r"\s+", " ", cleaned).strip(" ,.;:")
+
+
+def _build_clip_subject_prompt(prompt: str, narration: str = "", search_query: str = "") -> str:
+    """Places real concrete visual nouns first inside CLIP's 77-token window."""
+    subject = _strip_camera_boilerplate(prompt)
+    parts: list[str] = []
+    if search_query and search_query.strip():
+        parts.append(search_query.strip())
+    if subject:
+        parts.append(subject[:190])
+    if narration and not subject:
+        parts.append(narration[:120])
+    core = ", ".join(parts)
+    return f"{sanitize_for_ai_filter(core)}, dramatic lighting, crisp focus, high detail"[:260]
+
+
+def _build_unsplash_query(prompt: str, narration: str = "", search_query: str = "", beat_num: int = 1) -> str:
+    """Extracts 2-4 concrete visual search keywords for Unsplash (zero camera-lens terms)."""
+    if search_query and len(_strip_camera_boilerplate(search_query).split()) >= 2:
+        words = _strip_camera_boilerplate(search_query).split()[:4]
+        return " ".join(words)
+
+    stop = {
+        "the", "and", "for", "with", "that", "this", "from", "into", "over", "under", "your",
+        "what", "when", "where", "which", "while", "about", "every", "never", "just", "only",
+        "very", "much", "more", "most", "inside", "outside", "behind", "around", "through",
+        "shot", "close", "medium", "wide", "deep", "dark", "bright", "light", "lighting",
+        "dramatic", "intense", "prime", "focus", "sharp", "depth", "blur", "angle", "frame",
+        "view", "scene", "style", "look", "looking", "stepping", "walking", "standing",
+        "reaching", "pointing", "holding", "charcoal", "suited", "jacket", "hoodie", "man",
+        "woman", "person", "protagonist", "character", "figure", "young", "modern", "dramatically",
+        "glowing", "volumetric", "shadows", "background", "foreground", "dynamic", "epic",
+    }
+    raw_src = _strip_camera_boilerplate(f"{narration} {prompt}".lower())
+    tokens = []
+    for tok in re.findall(r"[a-z0-9]{3,}", raw_src):
+        if tok not in stop and not tok.endswith("mm") and tok not in tokens:
+            tokens.append(tok)
+    if len(tokens) >= 3:
+        start = ((beat_num - 1) * 2) % max(1, len(tokens) - 2)
+        picked = tokens[start : start + 3]
+        if len(picked) >= 2:
+            return " ".join(picked)
+    return " ".join(tokens[:3]) or "science technology dark"
 
 
 def call_with_timeout(func, args=(), kwargs=None, timeout_sec=30):
@@ -425,11 +489,18 @@ def get_sd_turbo_pipeline():
             from diffusers import AutoPipelineForText2Image
 
             log_print("[IMAGE-ENGINE] [TIER-3: Local SD-Turbo] Initializing single-step neural pipeline...")
-            _SD_TURBO_PIPE = AutoPipelineForText2Image.from_pretrained(
-                "stabilityai/sd-turbo",
-                torch_dtype=torch.float32,
-                use_safetensors=True,
-            )
+            try:
+                _SD_TURBO_PIPE = AutoPipelineForText2Image.from_pretrained(
+                    "stabilityai/sd-turbo",
+                    torch_dtype=torch.float32,
+                    use_safetensors=True,
+                )
+            except TypeError:
+                _SD_TURBO_PIPE = AutoPipelineForText2Image.from_pretrained(
+                    "stabilityai/sd-turbo",
+                    dtype=torch.float32,
+                    use_safetensors=True,
+                )
             log_print("[IMAGE-ENGINE] [TIER-3] SD-Turbo loaded into memory successfully!")
             return _SD_TURBO_PIPE
         except Exception as e:
@@ -437,51 +508,80 @@ def get_sd_turbo_pipeline():
             return None
 
 
-def generate_sd_turbo_local(prompt: str, output_path: Path, seed: int = 42) -> bool:
-    """Tier 3: Generates authentic photorealistic 3D visual locally in 1 step using SD-Turbo on CPU."""
+def generate_sd_turbo_local(
+    prompt: str,
+    output_path: Path,
+    seed: int = 42,
+    narration: str = "",
+    search_query: str = "",
+) -> bool:
+    """Tier 3: Generates vertical subject-first 2-step visual locally using SD-Turbo on CPU."""
     pipe = get_sd_turbo_pipeline()
     if pipe is None:
         return False
 
     try:
         import torch
-        log_print(f"[IMAGE-ENGINE] [TIER-3: Local SD-Turbo] Generating 1-step render: '{prompt[:45]}...'")
+        clip_prompt = _build_clip_subject_prompt(prompt, narration=narration, search_query=search_query)
+        log_print(f"[IMAGE-ENGINE] [TIER-3: Local SD-Turbo] Generating portrait render: '{clip_prompt[:55]}...'")
         generator = torch.Generator(device="cpu").manual_seed(seed)
-        clean_p = sanitize_for_ai_filter(prompt)
 
-        def _run_diffusion():
+        def _run_locked_diffusion():
             with _SD_TURBO_LOCK:
-                return pipe(
-                    prompt=clean_p[:280],
-                    num_inference_steps=1,
-                    guidance_scale=0.0,
-                    generator=generator,
-                ).images[0]
+                return call_with_timeout(
+                    lambda: pipe(
+                        prompt=clip_prompt,
+                        width=384,
+                        height=640,
+                        num_inference_steps=2,
+                        guidance_scale=0.0,
+                        generator=generator,
+                    ).images[0],
+                    timeout_sec=95,
+                )
 
-        image = call_with_timeout(_run_diffusion, timeout_sec=120)
+        image = _run_locked_diffusion()
         im_std = standardize_to_1080x1920(image.convert("RGB"))
         im_std.save(output_path, "JPEG", quality=95)
 
         if output_path.exists() and output_path.stat().st_size > 25_000:
-            log_print(f"[IMAGE-ENGINE] [TIER-5] Local SD-Turbo rendered {output_path.name} successfully!")
+            log_print(f"[IMAGE-ENGINE] [TIER-3] Local SD-Turbo rendered {output_path.name} successfully!")
             try:
                 from story_pipeline.telegram_notifier import RUN_TRACKER
-                RUN_TRACKER.set_model_used("Visuals", "Local SD-Turbo (Single-Step CPU)")
+                RUN_TRACKER.record_stage_model("Visuals", "SD-Turbo 2-Step", is_backup=(not _POLLINATIONS_IMAGE_ACTIVE), retries=(0 if _POLLINATIONS_IMAGE_ACTIVE else 1))
             except Exception as _exc:
                 log_recoverable_error("story_pipeline/hd_image_engine.py:450", _exc)
             return True
     except Exception as e:
-        log_print(f"[IMAGE-ENGINE] [TIER-5 Notice] SD-Turbo generation error: {e}")
+        log_print(f"[IMAGE-ENGINE] [TIER-3 Notice] SD-Turbo generation error: {type(e).__name__}: {e}")
         try:
             from story_pipeline.telegram_notifier import RUN_TRACKER
-            RUN_TRACKER.record_model_failure("Local SD-Turbo", f"{str(e)[:60]}")
+            RUN_TRACKER.record_model_failure("SD-Turbo", f"{type(e).__name__}: {str(e)[:45]}")
         except Exception as _exc:
             log_recoverable_error("story_pipeline/hd_image_engine.py:458", _exc)
     return False
 
 
+_POLLINATIONS_IMAGE_ACTIVE = True
+
+
+def _strip_corner_and_save(temp_raw: Path, output_path: Path) -> bool:
+    with Image.open(temp_raw) as im:
+        rgb_im = im.convert("RGB")
+        rw, rh = rgb_im.size
+        rgb_im = rgb_im.crop((0, 0, rw, max(1, int(rh * 0.94))))
+        im_std = standardize_to_1080x1920(rgb_im)
+        im_std.save(output_path, "JPEG", quality=95)
+    temp_raw.unlink(missing_ok=True)
+    return output_path.exists() and output_path.stat().st_size > 25_000
+
+
 def generate_pollinations_clean(prompt: str, output_path: Path, seed: int = 42) -> bool:
-    """Tier 1/2: Generates AI visuals using clean Pollinations FLUX streaming endpoint."""
+    """Tier 1: Generates AI visuals using clean Pollinations free endpoint (default Sana model, avoiding paid 402 routes)."""
+    global _POLLINATIONS_IMAGE_ACTIVE
+    if not _POLLINATIONS_IMAGE_ACTIVE:
+        return False
+
     user_agents = [
         "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36",
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/121.0.0.0 Safari/537.36",
@@ -490,63 +590,134 @@ def generate_pollinations_clean(prompt: str, output_path: Path, seed: int = 42) 
 
     for attempt in range(1, 3):
         try:
-            p_len = 280 if attempt == 1 else 180
+            p_len = 240 if attempt == 1 else 160
             clean_p = urllib.parse.quote(prompt[:p_len])
-            model_param = "&model=flux" if attempt == 1 else ""
-            url = f"https://image.pollinations.ai/prompt/{clean_p}?width=576&height=1024{model_param}&nologo=true&private=true&seed={seed}"
-            log_print(f"[IMAGE-ENGINE] [TIER-1: Pollinations FLUX] Fetching (attempt {attempt}/2): '{prompt[:45]}...'")
+            url = f"https://image.pollinations.ai/prompt/{clean_p}?width=576&height=1024&nologo=true&private=true&seed={seed}"
+            log_print(f"[IMAGE-ENGINE] [TIER-1: Pollinations] Fetching (attempt {attempt}/2): '{prompt[:45]}...'")
 
             headers = {
                 "User-Agent": random.choice(user_agents),
                 "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
             }
             req = urllib.request.Request(url, headers=headers)
-            with urllib.request.urlopen(req, timeout=30, context=_SSL_CONTEXT) as resp:
+            with urllib.request.urlopen(req, timeout=28, context=_SSL_CONTEXT) as resp:
                 data = resp.read()
                 if len(data) > 15_000:
                     temp_raw = output_path.with_suffix(".tmp.jpg")
                     temp_raw.write_bytes(data)
-                    with Image.open(temp_raw) as im:
-                        rgb_im = im.convert("RGB")
-                        # Strip bottom 6% edge cleanly so any provider watermark corner is completely removed
-                        rw, rh = rgb_im.size
-                        rgb_im = rgb_im.crop((0, 0, rw, max(1, int(rh * 0.94))))
-                        im_std = standardize_to_1080x1920(rgb_im)
-                        im_std.save(output_path, "JPEG", quality=95)
-                    temp_raw.unlink(missing_ok=True)
-                    if output_path.exists() and output_path.stat().st_size > 25_000:
+                    if _strip_corner_and_save(temp_raw, output_path):
                         try:
                             from story_pipeline.telegram_notifier import RUN_TRACKER
-                            RUN_TRACKER.set_model_used("Visuals", "Pollinations FLUX")
+                            RUN_TRACKER.record_stage_model("Visuals", "Pollinations Free (Sana)", is_backup=False)
                         except Exception as _exc:
                             log_recoverable_error("story_pipeline/hd_image_engine.py:497", _exc)
                         return True
         except Exception as e:
             err_str = str(e)
-            if ("402" in err_str or "payment" in err_str.lower()) and attempt == 1:
-                log_print(f"[IMAGE-ENGINE] [Pollinations Notice] FLUX tier gated ({err_str[:50]}). Retrying default free tier...")
-                time.sleep(0.5)
-                continue
-            elif "402" in err_str or "payment" in err_str.lower():
-                log_print(f"[IMAGE-ENGINE] [Pollinations Notice] Free tier gated ({err_str[:55]}). Falling over to next engine...")
+            if "402" in err_str or "payment" in err_str.lower() or "429" in err_str:
+                _POLLINATIONS_IMAGE_ACTIVE = False
+                log_print(f"[IMAGE-ENGINE] [Pollinations Notice] Quota/rate gated ({err_str[:55]}). Routing cleanly to next engine...")
+                try:
+                    from story_pipeline.telegram_notifier import RUN_TRACKER
+                    RUN_TRACKER.record_model_failure("Pollinations Img", err_str)
+                except Exception as _exc:
+                    log_recoverable_error("story_pipeline/hd_image_engine.py:pollinations_tracker", _exc)
                 break
             log_print(f"[IMAGE-ENGINE] [Pollinations Notice] Attempt {attempt}/2 ({err_str[:70]}), retrying...")
-            time.sleep(1.0 * attempt)
+            time.sleep(0.8 * attempt)
     return False
 
 
-def generate_hd_image(prompt: str, output_path: Path, seed: int = 1, beat_num: int = 1, style_hint: str = "") -> Path:
-    """Generates an authentic 9:16 vertical 1080x1920 visual with high-speed failover."""
+_UNSPLASH_ACTIVE = True
+
+
+def generate_unsplash_hd(
+    prompt: str,
+    output_path: Path,
+    beat_num: int = 1,
+    narration: str = "",
+    search_query: str = "",
+) -> bool:
+    """High-resolution 1080x1920 Unsplash portrait photography backup when Unsplash key is set."""
+    global _UNSPLASH_ACTIVE
+    access_key = (os.getenv("UNSPLASH_ACCESS_KEY") or "").strip().strip("'").strip('"')
+    if not _UNSPLASH_ACTIVE or not access_key:
+        return False
+
+    try:
+        query = _build_unsplash_query(prompt, narration=narration, search_query=search_query, beat_num=beat_num)
+        q_enc = urllib.parse.quote(query)
+        api_url = f"https://api.unsplash.com/search/photos?query={q_enc}&orientation=portrait&per_page=8&client_id={access_key}"
+        req = urllib.request.Request(api_url, headers={"User-Agent": "AutonomousShortsPipeline/2.0"})
+        with urllib.request.urlopen(req, timeout=12, context=_SSL_CONTEXT) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+        results = payload.get("results") or []
+        if not results:
+            return False
+        pick = next((r for r in results if r.get("id") not in _USED_UNSPLASH_IDS), results[(beat_num - 1) % len(results)])
+        if pick.get("id"):
+            _USED_UNSPLASH_IDS.add(pick["id"])
+        img_url = (pick.get("urls") or {}).get("regular") or (pick.get("urls") or {}).get("full")
+        if not img_url:
+            return False
+        temp_raw = output_path.with_suffix(".unsplash.jpg")
+        with urllib.request.urlopen(urllib.request.Request(img_url, headers={"User-Agent": "AutonomousShortsPipeline/2.0"}), timeout=20, context=_SSL_CONTEXT) as ir:
+            temp_raw.write_bytes(ir.read())
+        with Image.open(temp_raw) as im:
+            im_std = standardize_to_1080x1920(im.convert("RGB"))
+            im_std.save(output_path, "JPEG", quality=95)
+        temp_raw.unlink(missing_ok=True)
+        if output_path.exists() and output_path.stat().st_size > 25_000:
+            log_print(f"[IMAGE-ENGINE] [Unsplash HD] Crisp photography fetched for '{query}' -> {output_path.name}")
+            try:
+                from story_pipeline.telegram_notifier import RUN_TRACKER
+                RUN_TRACKER.record_stage_model("Visuals", "Unsplash HD Photography", is_backup=True, retries=(0 if _POLLINATIONS_IMAGE_ACTIVE else 1))
+            except Exception as _exc:
+                log_recoverable_error("story_pipeline/hd_image_engine.py:unsplash_tracker", _exc)
+            return True
+    except Exception as exc:
+        if "403" in str(exc) or "401" in str(exc) or "429" in str(exc):
+            _UNSPLASH_ACTIVE = False
+        log_recoverable_error("hd_image_engine.unsplash", exc)
+    return False
+
+
+def generate_hd_image(
+    prompt: str,
+    output_path: Path,
+    seed: int = 1,
+    beat_num: int = 1,
+    style_hint: str = "",
+    narration: str = "",
+    search_query: str = "",
+) -> Path:
+    """Generates an authentic 9:16 vertical 1080x1920 visual with subject-first routing & failover."""
     output_path.parent.mkdir(parents=True, exist_ok=True)
     enriched = enrich_prompt(prompt, style_hint=style_hint)
 
-    # 1. Primary Cloud Tier: Pollinations Clean FLUX Engine
+    # 1. Primary Cloud AI Tier: Pollinations Free Clean Engine
     if generate_pollinations_clean(enriched, output_path, seed=seed):
         return output_path
 
-    # 2. Resilient Neural Tier: Local SD-Turbo Single-Step Diffusion Engine (Thread-safe offline CPU render)
-    if generate_sd_turbo_local(enriched, output_path, seed=seed):
-        return output_path
+    alt_mode = os.getenv("FORCE_IMAGE_ALT_TIER", "false").lower() in ("true", "1", "yes")
+    is_unreal_fantasy = any(
+        k in f"{style_hint} {narration} {prompt}".lower()
+        for k in ("cartoon", "2d", "chibi", "dinosaur", "alien portal", "freeze time", "time froze", "jupiter core")
+    )
+    has_unsplash = bool((os.getenv("UNSPLASH_ACCESS_KEY") or "").strip())
+
+    # 2. For real-world documentaries when Unsplash key exists, crisp Unsplash HD avoids blurry 1-step anatomy artifacts
+    prefer_unsplash = has_unsplash and (not is_unreal_fantasy) and (not alt_mode)
+    if prefer_unsplash:
+        if generate_unsplash_hd(prompt, output_path, beat_num=beat_num, narration=narration, search_query=search_query):
+            return output_path
+        if generate_sd_turbo_local(prompt, output_path, seed=seed, narration=narration, search_query=search_query):
+            return output_path
+    else:
+        if generate_sd_turbo_local(prompt, output_path, seed=seed, narration=narration, search_query=search_query):
+            return output_path
+        if generate_unsplash_hd(prompt, output_path, beat_num=beat_num, narration=narration, search_query=search_query):
+            return output_path
 
     # Hard Failure: Zero-upload safety guard strictly prohibits fake or missing images!
     raise RuntimeError(
@@ -567,6 +738,8 @@ def _process_single_scene_image(beat: dict, episode_num: int) -> dict:
     out_file = PUBLIC_IMAGES_DIR / f"ep_{episode_num}_scene_{b_num}.jpg"
     prompt = beat.get("video_prompt") or beat.get("visual_prompt") or f"{beat.get('title', 'Action')}, {beat.get('narration', '')}"
     style_hint = beat.get("style", "")
+    narration = beat.get("narration", "")
+    search_query = beat.get("search_query", "")
     seed = int(episode_num * 100 + b_num * 17)
     beat_title = beat.get("title", f"Scene #{b_num}")
 
@@ -578,6 +751,12 @@ def _process_single_scene_image(beat: dict, episode_num: int) -> dict:
                 f"[AUDITOR] [GATE-2] Scene #{b_num} Image Reused & Certified: {out_file.name} "
                 f"(Quality: {metrics['quality']}, Clarity: {metrics['clarity']})"
             )
+            try:
+                from story_pipeline.telegram_notifier import RUN_TRACKER
+                if "Visuals" not in RUN_TRACKER.models_used:
+                    RUN_TRACKER.record_stage_model("Visuals", "Cached 1080x1920", is_backup=False)
+            except Exception as _t_exc:
+                log_recoverable_error("story_pipeline/hd_image_engine.py:cache_tracker", _t_exc)
             beat["image_url"] = f"images/{out_file.name}"
             return beat
         except Exception as _exc:
@@ -586,7 +765,15 @@ def _process_single_scene_image(beat: dict, episode_num: int) -> dict:
     beat_certified = False
     for attempt in range(1, 4):
         try:
-            generate_hd_image(prompt, out_file, seed=seed + attempt * 31, beat_num=b_num, style_hint=style_hint)
+            generate_hd_image(
+                prompt,
+                out_file,
+                seed=seed + attempt * 31,
+                beat_num=b_num,
+                style_hint=style_hint,
+                narration=narration,
+                search_query=search_query,
+            )
             metrics = audit_single_visual_asset(out_file, prompt=prompt, beat_title=beat_title)
 
             log_print(
@@ -616,16 +803,11 @@ def _process_single_scene_image(beat: dict, episode_num: int) -> dict:
 
 def generate_all_beat_images(beats: list[dict], episode_num: int) -> list[dict]:
     """Generates enhanced visuals for all scenes/beats concurrently with active quality auditing."""
+    _USED_UNSPLASH_IDS.clear()
     PUBLIC_IMAGES_DIR.mkdir(parents=True, exist_ok=True)
-    log_print(f"\n🎨 [Image Engine] Batch-generating {len(beats)} rapid-cut scene visuals (2 paced workers)...")
+    log_print(f"\n🎨 [Image Engine] Batch-generating {len(beats)} rapid-cut scene visuals...")
 
-    # Pre-warm SD-Turbo neural pipeline synchronously once to eliminate multi-thread initialization collisions
-    try:
-        get_sd_turbo_pipeline()
-    except Exception as _exc:
-        log_recoverable_error("story_pipeline/hd_image_engine.py:597", _exc)
-
-    # Use 2 paced workers to guarantee zero rate-limiting and thread safety
+    # Use 2 paced workers for cloud endpoints (lazy SD-Turbo handles its own internal lock safely)
     max_workers = min(2, len(beats))
     with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as executor:
         futures = []

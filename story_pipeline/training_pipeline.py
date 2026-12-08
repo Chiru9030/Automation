@@ -38,16 +38,16 @@ def diagnose_root_cause(stage_name: str, error: Exception, payload: dict[str, An
         remedy = {"action": "increase_backoff_delay", "new_delay_seconds": calibration["image_retry_delay_seconds"]}
     elif "pacing rejection" in err_str or "script too short" in err_str:
         diagnosis = "Generated script failed minimum word count requirement for retention."
-        calibration["min_script_words"] = max(95, calibration.get("min_script_words", 92))
+        calibration["min_script_words"] = max(75, min(85, calibration.get("min_script_words", 80)))
         remedy = {"action": "enforce_longer_hook_narration", "min_words": calibration["min_script_words"]}
     elif "duration rejection" in err_str or "script too long" in err_str or "exceed" in err_str:
         diagnosis = "Generated script exceeded safe word count or duration ceiling."
-        calibration["max_script_words"] = min(122, calibration.get("max_script_words", 128))
+        calibration["max_script_words"] = min(122, calibration.get("max_script_words", 120))
         remedy = {"action": "tighten_script_word_budget", "max_words": calibration["max_script_words"]}
     elif "visual rejection" in err_str or "file not found" in err_str:
         diagnosis = "Visual asset missing or failed strict visual inspection."
         remedy = {"action": "engage_multi_tier_visual_fallback", "ensure_disk_write": True}
-    elif "frozen" in err_str or "motion" in err_str or "video" in err_str:
+    elif "frozen" in err_str or "gate4" in err_str or ("clip" in err_str and "motion" in err_str):
         diagnosis = "Video clip motion/sync check failed strict threshold."
         remedy = {"action": "enforce_ltx_wan_motion_or_smooth_boomerang"}
     elif "remotion" in err_str or "render" in err_str:

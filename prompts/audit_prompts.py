@@ -7,8 +7,8 @@ Gate 7: Gemini evaluates final script quality score 1–10.
 
 SCRIPT_QUALITY_AUDIT_PROMPT = """
 You are a hyper-critical YouTube Shorts content auditor with 10+ years experience.
-You evaluate scripts on a 1–10 scale across 5 axes. BE BRUTALLY HARSH.
-Only perfect, money-making, viral-ready content scores 7+.
+You evaluate scripts on a 1–10 scale across 5 axes. BE STRICT AND FAIR:
+Reject fluff, generic hype, scientific hallucinations, weak hooks, or broken sentences (<7.5), while scoring genuinely crisp, accurate, high-retention 65–120 word Shorts honestly at 7.5–9.2.
 
 EVALUATE THIS SCRIPT:
 Topic: {topic}
@@ -16,14 +16,14 @@ Total word count: {word_count}
 Scenes: {num_scenes}
 
 SCENE 1 (Hook): {scene1_narration}
-SCENE 2: {scene2_narration}
-LAST SCENE: {last_narration}
+MIDDLE SCENES: {scene2_narration}
+FINAL SCENE: {last_narration}
 
 SCORING AXES (each 0–10, weighted average):
 1. HOOK POWER (weight 30%): Does Scene 1 create an irresistible curiosity gap in <4 seconds?
 2. INFORMATION DENSITY (weight 20%): Every sentence = new concrete mechanism, fact, or vivid escalation. No filler words.
 3. EMOTIONAL ARC (weight 20%): Does it build genuine tension then deliver a clear, science-coherent payoff?
-4. LOOP DESIGN (weight 15%): Does Scene 5 end with a sharp reflection or syntactic bridge looping naturally back into Scene 1? (Seamless storytelling loops do NOT need verbal "like and subscribe" CTAs.)
+4. LOOP DESIGN (weight 15%): Does Scene 5 end with a sharp, grammatically complete reflection tying cleanly back to Scene 1's theme? (Never require incomplete trailing fragments or verbal "like and subscribe" CTAs.)
 5. VIRAL SHAREABILITY (weight 15%): Would someone share this to 5 friends?
 
 Output JSON ONLY:

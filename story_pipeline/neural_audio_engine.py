@@ -119,6 +119,9 @@ async def synthesize_beat_audios(beats: list[dict], episode_num: int = 1) -> lis
     PUBLIC_AUDIO_DIR.mkdir(parents=True, exist_ok=True)
     fps = 30
     total_frames = 0
+    tts_backup = False
+    tts_retries = 0
+    voice_used = VOICE_SUITES[episode_num % len(VOICE_SUITES)]["anchor"]["voice"]
 
     for i, beat in enumerate(beats):
         b_num = beat.get("scene_number") or beat.get("beat_number", i + 1)
@@ -149,7 +152,17 @@ async def synthesize_beat_audios(beats: list[dict], episode_num: int = 1) -> lis
             audio_bytes, raw_words = await _collect_tts_stream(
                 edge_tts, clean_narration, cfg["voice"], cfg["rate"], cfg["pitch"], fps=fps
             )
+            if i == 0:
+                voice_used = cfg["voice"]
         except Exception as e_tts:
+            tts_retries += 1
+            tts_backup = True
+            voice_used = "en-US-ChristopherNeural"
+            try:
+                from story_pipeline.telegram_notifier import RUN_TRACKER
+                RUN_TRACKER.record_model_failure(cfg["voice"], str(e_tts))
+            except Exception as _exc:
+                log_recoverable_error("neural_audio_engine.tracker", _exc)
             log_print(f"⚠️ TTS notice on {cfg['voice']} ({e_tts}), retrying with default neural voice...")
             audio_bytes, raw_words = await _collect_tts_stream(
                 edge_tts, clean_narration, "en-US-ChristopherNeural", cfg["rate"], "+0Hz", fps=fps
@@ -223,6 +236,14 @@ async def synthesize_beat_audios(beats: list[dict], episode_num: int = 1) -> lis
     else:
         actual_sec = total_frames / fps
         log_print(f"⚡ [Pacing Engine] Optimized high-retention video duration: {actual_sec:.2f}s ({total_frames} frames).")
+
+    try:
+        from story_pipeline.telegram_notifier import RUN_TRACKER
+        short_v = voice_used.replace("en-US-", "").replace("en-GB-", "")
+        RUN_TRACKER.record_stage_model("Voice", f"Edge-TTS {short_v}", is_backup=tts_backup, retries=tts_retries)
+        RUN_TRACKER.voice = f"Edge-TTS {short_v}"
+    except Exception as _exc:
+        log_recoverable_error("neural_audio_engine.stage_tracker", _exc)
 
     return beats
 

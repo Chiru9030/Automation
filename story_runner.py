@@ -15,6 +15,10 @@ Runs continuously on a 5-hour schedule or 1-click cloud trigger without manual b
 7. High-CTR Thumbnail Generation & Social Publishing (YouTube Shorts & Instagram Reels).
 8. Perpetual History Tracking.
 """
+import warnings
+
+warnings.filterwarnings("ignore", category=FutureWarning, module=r"google\.api_core\._python_package_support")
+
 from story_pipeline.structured_log import log_print
 
 import json
@@ -85,6 +89,7 @@ from story_pipeline.telegram_notifier import (
     notify_zero_upload_blocked,
     notify_audit_rejection,
     notify_quota_exceeded,
+    notify_auth_required,
     RUN_TRACKER,
 )
 from story_pipeline.backlog_publisher import (
@@ -318,21 +323,40 @@ def process_next_story(custom_topic: str | None = None, publish: bool = True) ->
         llm_eval_score = 0.0
         for script_attempt in range(1, 4):
             try:
-                script_data = generate_viral_script(topic_data, critique_feedback=critique_fb)
+                script_data = generate_viral_script(topic_data, critique_feedback=critique_fb, attempt=script_attempt)
                 script_data["episode"] = ep_num
                 script_data["genre"] = genre
                 script_data["title"] = chapter_title
+                if not script_data.get("news_inspiration"):
+                    script_data["news_inspiration"] = topic_data.get("news_source_headline", "")
+                if not script_data.get("hook_premise"):
+                    script_data["hook_premise"] = topic_data.get("hook_premise", "")
                 audit_story_script(script_data)
                 gate1_script_structure(script_data)
                 g2_info = gate2_llm_quality(script_data)
                 llm_eval_score = float(g2_info.get("score", 7.5))
                 audit_scientific_factuality(script_data)
+                if script_attempt > 1 and "Script" in RUN_TRACKER.models_used:
+                    prev_m = RUN_TRACKER.models_used["Script"]
+                    prev_bk = bool(RUN_TRACKER.stage_meta.get("Script", {}).get("is_backup", False))
+                    RUN_TRACKER.record_stage_model("Script", prev_m, is_backup=prev_bk, retries=script_attempt - 1)
                 break
             except (QualityAuditError, AuditFailureV2) as s_err:
                 log_print(f"⚠️ [Script Rejection] Attempt {script_attempt}/3 failed: {s_err}")
                 learn_from_rejection("Stage 2 Script/Critic", str(s_err), script_data=script_data)
                 sugg = getattr(s_err, "suggestion", "")
-                critique_fb = f"Previous draft rejected: {s_err}. {f'Fix required: {sugg}' if sugg else ''}"
+                draft_lines = ""
+                if isinstance(script_data, dict):
+                    sc_list = script_data.get("scenes") or script_data.get("beats") or []
+                    draft_lines = " | ".join(
+                        f"S{idx+1}: {str(s.get('narration', ''))[:95]}"
+                        for idx, s in enumerate(sc_list[:5])
+                    )
+                critique_fb = (
+                    f"Previous draft rejected: {s_err}. "
+                    f"{f'Fix required: {sugg}. ' if sugg else ''}"
+                    f"{f'Rejected lines to REWRITE stronger: {draft_lines}' if draft_lines else ''}"
+                )
                 notify_audit_rejection(
                     gate_name="Gate 1-2: Script & Harsh Critic",
                     item_name=f"Episode #{ep_num} Script",
@@ -377,7 +401,30 @@ def process_next_story(custom_topic: str | None = None, publish: bool = True) ->
                 bn = b.get("beat_number", idx + 1)
                 img_rel = b.get("image_url", f"images/ep_{ep_num}_scene_{bn}.jpg")
                 images_map[bn] = PUBLIC_DIR / img_rel
-            gate3_image_assets(images_map, beats, run_vision_audit=True)
+            try:
+                gate3_image_assets(images_map, beats, run_vision_audit=True)
+            except AuditFailureV2 as vis_err:
+                if "Gate3-Vision" in str(vis_err):
+                    log_print(f"🔄 [Stage 3 Self-Heal] Vision audit flagged visual mismatch ({vis_err}). Switching image tier & regenerating once...")
+                    RUN_TRACKER.record_model_failure("Gate3-Vision", str(vis_err)[:65])
+                    for p in images_map.values():
+                        p.unlink(missing_ok=True)
+                    prev_alt = os.getenv("FORCE_IMAGE_ALT_TIER")
+                    os.environ["FORCE_IMAGE_ALT_TIER"] = "true"
+                    try:
+                        generate_all_beat_images(beats, ep_num)
+                    finally:
+                        if prev_alt is None:
+                            os.environ.pop("FORCE_IMAGE_ALT_TIER", None)
+                        else:
+                            os.environ["FORCE_IMAGE_ALT_TIER"] = prev_alt
+                    for idx, b in enumerate(beats):
+                        bn = b.get("beat_number", idx + 1)
+                        img_rel = b.get("image_url", f"images/ep_{ep_num}_scene_{bn}.jpg")
+                        images_map[bn] = PUBLIC_DIR / img_rel
+                    gate3_image_assets(images_map, beats, run_vision_audit=True)
+                else:
+                    raise
         else:
             log_print("\n⏩ [Stage 3/8] Pure Text-to-Video (T2V) mode active — skipping batch image synthesis.")
 
@@ -455,6 +502,7 @@ def process_next_story(custom_topic: str | None = None, publish: bool = True) ->
         current_stage = "Audio Mixing & BGM Engine"
         log_print(f"🎵 Generating dynamic sound design & 3-act audio arc for '{genre}'...")
         generate_all_sfx(category=genre)
+        RUN_TRACKER.sfx = "D-Minor Film Score + Stereo SFX"
 
         with open(DATA_JSON_PATH, "w", encoding="utf-8") as f:
             json.dump(script_data, f, indent=2)
@@ -541,10 +589,10 @@ def process_next_story(custom_topic: str | None = None, publish: bool = True) ->
         short_chapter = chapter_title[:55].strip()
         title_variants = [
             f"{short_chapter} (Ep {ep_num}) #shorts"[:95],
-            f"The Secret Behind {short_concept} (Part {ep_num}) #shorts"[:95],
-            f"What If: {short_concept}? (Ep {ep_num}) #shorts"[:95],
+            f"The Truth Behind {short_concept} (Part {ep_num}) #shorts"[:95],
+            f"Inside {short_concept} (Ep {ep_num}) #shorts"[:95],
         ]
-        variant_labels = ["VARIANT_A (Question Hook)", "VARIANT_B (Revelation)", "VARIANT_C (Hypothetical Paradox)"]
+        variant_labels = ["VARIANT_A (Direct Hook)", "VARIANT_B (Revelation)", "VARIANT_C (Deep Dive)"]
         chosen_title_idx = ep_num % len(title_variants)
         yt_title = title_variants[chosen_title_idx]
         log_print(f"🎯 Selected Production Title Split-Test: {variant_labels[chosen_title_idx]} -> '{yt_title}'")
@@ -647,13 +695,23 @@ def process_next_story(custom_topic: str | None = None, publish: bool = True) ->
                     duration=cert["duration"],
                     size_mb=cert["size_mb"],
                 )
-                notify_quota_exceeded(
-                    episode_num=ep_num,
-                    title=chapter_title,
-                    duration=cert["duration"],
-                    size_mb=cert["size_mb"],
-                    video_path=out_mp4,
-                )
+                if yt_res.startswith("[QUOTA_EXCEEDED]"):
+                    notify_quota_exceeded(
+                        episode_num=ep_num,
+                        title=chapter_title,
+                        duration=cert["duration"],
+                        size_mb=cert["size_mb"],
+                        video_path=out_mp4,
+                    )
+                else:
+                    notify_auth_required(
+                        episode_num=ep_num,
+                        title=chapter_title,
+                        duration=cert["duration"],
+                        size_mb=cert["size_mb"],
+                        reason=yt_res,
+                        video_path=out_mp4,
+                    )
                 return {
                     "status": status_type,
                     "episode": ep_num,

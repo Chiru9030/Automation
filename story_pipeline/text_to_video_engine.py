@@ -79,8 +79,13 @@ _CIRCUIT = {
     "wan22_i2v": True,
     "ltx_backup": True,
     "cosmos": True,
+    "pexels": True,
     "pollinations": True,
 }
+
+# Track per-episode scene video engine labels & failures for concise RUN_TRACKER reporting
+_SCENE_ENGINE_TAGS: dict[int, str] = {}
+_VIDEO_FAIL_COUNT: int = 0
 
 # Track Hugging Face ZeroGPU buckets separately so anon IP pool & HF_TOKEN pool fail over cleanly
 _ZEROGPU_POOL = {
@@ -201,39 +206,60 @@ def _normalize_and_extend_to_duration(input_path: Path, output_path: Path, targe
                 "-pix_fmt", "yuv420p", "-r", "30", "-an",
                 str(output_path),
             ]
-        else:
-            # Create seamless boomerang cycle ([fwd][rev]) with subtle cinematic 1.15x slow-mo so motion flows naturally
-            slowed_filter = (
-                f"[0:v]{vf_base},setpts=1.18*PTS[base];"
-                f"[base]split[fwd][rev_src];"
-                f"[rev_src]reverse[rev];"
-                f"[fwd][rev]concat=n=2:v=1:a=0[pong]"
-            )
-            pong_path = output_path.with_suffix(".pong.mp4")
-            cmd_pong = [
-                "ffmpeg", "-y", "-i", str(input_path),
-                "-filter_complex", slowed_filter,
-                "-map", "[pong]",
-                "-c:v", "libx264", "-preset", "ultrafast", "-crf", "19",
-                "-pix_fmt", "yuv420p", "-r", "30", "-an",
-                str(pong_path),
-            ]
-            subprocess.run(cmd_pong, check=True, capture_output=True, timeout=60)
-            pong_dur = _probe_duration(pong_path)
-            if pong_dur <= 0.5:
-                pong_path.unlink(missing_ok=True)
-                return False
-
+        elif src_dur * 1.45 >= target_duration:
+            # Pure forward cinematic slow-motion (<=1.45x): avoids artificial reverse playback
+            pts_factor = target_duration / src_dur
             cmd = [
-                "ffmpeg", "-y",
-                "-stream_loop", "-1", "-i", str(pong_path),
+                "ffmpeg", "-y", "-i", str(input_path),
+                "-vf", f"{vf_base},setpts={pts_factor:.4f}*PTS",
                 "-t", f"{target_duration:.3f}",
                 "-c:v", "libx264", "-preset", "fast", "-crf", "21",
                 "-pix_fmt", "yuv420p", "-r", "30", "-an",
                 str(output_path),
             ]
-            subprocess.run(cmd, check=True, capture_output=True, timeout=60)
-            pong_path.unlink(missing_ok=True)
+        else:
+            # Forward slow-mo + smooth forward crossfade dissolve loop (eliminates jarring reverse/boomerang artifacts)
+            fwd_path = output_path.with_suffix(".fwd.mp4")
+            cmd_fwd = [
+                "ffmpeg", "-y", "-i", str(input_path),
+                "-vf", f"{vf_base},setpts=1.22*PTS",
+                "-c:v", "libx264", "-preset", "ultrafast", "-crf", "19",
+                "-pix_fmt", "yuv420p", "-r", "30", "-an",
+                str(fwd_path),
+            ]
+            subprocess.run(cmd_fwd, check=True, capture_output=True, timeout=60)
+            fwd_dur = _probe_duration(fwd_path)
+            if fwd_dur <= 0.6:
+                fwd_path.unlink(missing_ok=True)
+                return False
+
+            fade_dur = min(0.45, max(0.2, fwd_dur * 0.18))
+            step = max(0.5, fwd_dur - fade_dur)
+            loops_needed = max(2, int((target_duration + fade_dur) / step) + 1)
+            cmd_loop = ["ffmpeg", "-y"]
+            for _ in range(loops_needed):
+                cmd_loop.extend(["-i", str(fwd_path)])
+            filter_parts: list[str] = []
+            prev_lbl = "[0:v]"
+            for idx in range(1, loops_needed):
+                offset = round(step * idx, 3)
+                out_lbl = "[xfout]" if idx == loops_needed - 1 else f"[xf{idx}]"
+                filter_parts.append(
+                    f"{prev_lbl}[{idx}:v]xfade=transition=fade:duration={fade_dur:.3f}:offset={offset:.3f}{out_lbl}"
+                )
+                prev_lbl = out_lbl
+            cmd = cmd_loop + [
+                "-filter_complex", ";".join(filter_parts),
+                "-map", "[xfout]",
+                "-t", f"{target_duration:.3f}",
+                "-c:v", "libx264", "-preset", "fast", "-crf", "21",
+                "-pix_fmt", "yuv420p", "-r", "30", "-an",
+                str(output_path),
+            ]
+            try:
+                subprocess.run(cmd, check=True, capture_output=True, timeout=60)
+            finally:
+                fwd_path.unlink(missing_ok=True)
             actual = _probe_duration(output_path)
             return output_path.exists() and output_path.stat().st_size > 50_000 and actual >= (target_duration - 0.25)
 
@@ -260,7 +286,13 @@ def _save_and_validate_ai_clip(raw_clip: Path, output_path: Path, target_duratio
 def _try_google_veo(prompt: str, img_path: Optional[Path], target_duration: float, output_path: Path) -> bool:
     if not _CIRCUIT["veo"]:
         return False
-    api_key = _clean_secret("VEO_API_KEY") or _clean_secret("GEMINI_API_KEY")
+    veo_explicit = _clean_secret("VEO_API_KEY")
+    has_vertex = bool(_clean_secret("GOOGLE_CLOUD_PROJECT") or _clean_secret("GOOGLE_VERTEX_PROJECT"))
+    force_veo = os.getenv("FORCE_GEMINI_VEO", "false").lower() in ("true", "1", "yes")
+    if not (veo_explicit or has_vertex or force_veo):
+        _CIRCUIT["veo"] = False
+        return False
+    api_key = veo_explicit or _clean_secret("GEMINI_API_KEY")
     if not api_key:
         return False
 
@@ -430,10 +462,17 @@ def _try_ltx_gradio(
                 if ok:
                     return True
         except Exception as exc:
+            global _VIDEO_FAIL_COUNT
+            _VIDEO_FAIL_COUNT += 1
             err = str(exc).lower()
             log_print(f"  ⚠️ [VideoEngine] {space_id} ({bucket}) note: {str(exc)[:140]}")
             if any(k in err for k in ("zerogpu", "quota", "maximum allowed", "exceeded")):
                 _ZEROGPU_POOL[bucket] = False
+                try:
+                    from story_pipeline.telegram_notifier import RUN_TRACKER
+                    RUN_TRACKER.record_model_failure(space_id.split("/")[-1], "HF ZeroGPU daily cap hit")
+                except Exception as _t_exc:
+                    log_recoverable_error("text_to_video_engine.tracker", _t_exc)
                 continue
             if any(k in err for k in ("401", "403", "paused", "runtime_error", "runtimeerror")):
                 _CIRCUIT[circuit_key] = False
@@ -529,10 +568,17 @@ def _try_wan22_i2v_gradio(prompt: str, img_path: Optional[Path], target_duration
                     if ok:
                         return True
             except Exception as exc:
+                global _VIDEO_FAIL_COUNT
+                _VIDEO_FAIL_COUNT += 1
                 err_low = str(exc).lower()
                 log_print(f"  ⚠️ [VideoEngine] {space_id} ({bucket}) note: {str(exc)[:140]}")
                 if any(k in err_low for k in ("zerogpu", "quota", "maximum allowed", "exceeded")):
                     _ZEROGPU_POOL[bucket] = False
+                    try:
+                        from story_pipeline.telegram_notifier import RUN_TRACKER
+                        RUN_TRACKER.record_model_failure(space_id.split("/")[-1], "HF ZeroGPU daily cap hit")
+                    except Exception as _t_exc:
+                        log_recoverable_error("text_to_video_engine.tracker", _t_exc)
                     break
     return False
 
@@ -569,6 +615,44 @@ def _try_nvidia_cosmos(prompt: str, target_duration: float, output_path: Path) -
     except Exception as exc:
         log_print(f"  ⚠️ [VideoEngine] NVIDIA Cosmos unavailable: {str(exc)[:100]}")
         _CIRCUIT["cosmos"] = False
+    return False
+
+
+# ─── TIER 4B: PEXELS STOCK VERTICAL VIDEO B-ROLL (OPTIONAL IF KEY SET) ────────
+def _try_pexels_stock_video(scene: dict, target_duration: float, output_path: Path) -> bool:
+    pexels_key = _clean_secret("PEXELS_API_KEY")
+    if not _CIRCUIT["pexels"] or not pexels_key:
+        return False
+    raw_query = (scene.get("pexels_query") or scene.get("search_query") or scene.get("narration") or "")[:60]
+    words = [w.strip(".,!?\"'") for w in raw_query.split() if len(w) > 3][:4]
+    query = " ".join(words) or "space cosmos dark"
+    try:
+        url = (
+            "https://api.pexels.com/videos/search?"
+            + urllib.parse.urlencode({"query": query, "orientation": "portrait", "per_page": 3})
+        )
+        req = urllib.request.Request(url, headers={**HEADERS_JSON, "Authorization": pexels_key})
+        with urllib.request.urlopen(req, timeout=15, context=_SSL_CONTEXT) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        for vid in data.get("videos", []):
+            v_files = sorted(
+                [vf for vf in vid.get("video_files", []) if vf.get("file_type") == "video/mp4" and vf.get("link")],
+                key=lambda x: abs((x.get("height") or 0) - 1920),
+            )
+            if not v_files:
+                continue
+            dl_url = v_files[0]["link"]
+            tmp = output_path.with_suffix(".pexels.mp4")
+            with urllib.request.urlopen(urllib.request.Request(dl_url, headers={"User-Agent": HEADERS_JSON["User-Agent"]}), timeout=35, context=_SSL_CONTEXT) as vr:
+                tmp.write_bytes(vr.read())
+            ok = _save_and_validate_ai_clip(tmp, output_path, target_duration, f"Pexels Stock ({query})")
+            tmp.unlink(missing_ok=True)
+            if ok:
+                return True
+    except Exception as exc:
+        if any(c in str(exc).lower() for c in ("401", "403", "429")):
+            _CIRCUIT["pexels"] = False
+        log_print(f"  ⚠️ [VideoEngine] Pexels video skipped: {str(exc)[:100]}")
     return False
 
 
@@ -648,6 +732,7 @@ def generate_scene_video(
     if output_path.exists() and output_path.stat().st_size > 50_000:
         existing_dur = _probe_duration(output_path)
         if abs(existing_dur - target_duration) <= 0.25 and _verify_ai_motion(output_path, min_diff=2.0):
+            _SCENE_ENGINE_TAGS[beat] = "Cached Clip"
             return output_path, "cached"
 
     prompt = _build_video_prompt(scene)
@@ -658,23 +743,34 @@ def generate_scene_video(
     if prefer_ai_video:
         src_img = None if is_t2v else img_path
         if _try_google_veo(prompt, src_img, target_duration, output_path):
+            _SCENE_ENGINE_TAGS[beat] = "Google Veo"
             return output_path, ("t2v" if is_t2v else "i2v")
         if _try_fal_video(prompt, src_img, target_duration, output_path):
+            _SCENE_ENGINE_TAGS[beat] = "Fal.ai"
             return output_path, ("t2v" if is_t2v else "i2v")
 
         if is_t2v:
             if _try_ltx_gradio(prompt, None, target_duration, output_path, "Lightricks/ltx-video-distilled", "ltx_i2v"):
+                _SCENE_ENGINE_TAGS[beat] = "LTX-Video T2V"
                 return output_path, "t2v"
             if _try_nvidia_cosmos(prompt, target_duration, output_path):
+                _SCENE_ENGINE_TAGS[beat] = "NVIDIA Cosmos"
                 return output_path, "t2v"
         else:
             # For consistent Image-to-Video, run Wan 2.2 14B first (zero hallucination fidelity) then LTX-Video I2V
             if _try_wan22_i2v_gradio(prompt, img_path, target_duration, output_path):
+                _SCENE_ENGINE_TAGS[beat] = "Wan 2.2 I2V"
                 return output_path, "i2v"
             if _try_ltx_gradio(prompt, img_path, target_duration, output_path, "Lightricks/ltx-video-distilled", "ltx_i2v"):
+                _SCENE_ENGINE_TAGS[beat] = "LTX-Video I2V"
                 return output_path, "i2v"
             if _try_ltx_gradio(prompt, img_path, target_duration, output_path, "DeepRat/LTX-Video-ZeroGPU-Optimized", "ltx_backup"):
+                _SCENE_ENGINE_TAGS[beat] = "LTX-ZeroGPU"
                 return output_path, "i2v"
+
+    if _try_pexels_stock_video(scene, target_duration, output_path):
+        _SCENE_ENGINE_TAGS[beat] = "Pexels Stock"
+        return output_path, "t2v"
 
     # Guaranteed high-motion parallax fallback (requires an image on disk)
     fb_img = img_path if (img_path and img_path.exists()) else _resolve_fallback_image(beat)
@@ -683,6 +779,7 @@ def generate_scene_video(
 
     log_print(f"  ⚡ [VideoEngine] Using local 2.5D cinematic parallax fallback ({target_duration:.2f}s)...")
     _synthesize_parallax(scene, fb_img, output_path, target_duration)
+    _SCENE_ENGINE_TAGS[beat] = "2.5D Parallax"
     return output_path, "parallax"
 
 
@@ -699,6 +796,9 @@ def generate_all_scene_videos(
     for scenes 0..N-2 so FFmpeg xfade stays 100% locked to voiceover & subtitle timeline).
     Returns (videos_map, stats_dict).
     """
+    global _VIDEO_FAIL_COUNT
+    _SCENE_ENGINE_TAGS.clear()
+    _VIDEO_FAIL_COUNT = 0
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
     scenes = script_data.get("scenes") or script_data.get("beats", [])
@@ -726,4 +826,27 @@ def generate_all_scene_videos(
         f"\n📊 [VideoEngine] Generated {len(result)}/{len(scenes)} clips "
         f"(I2V={stats['i2v']}, T2V={stats['t2v']}, Parallax={stats['parallax']}, Cached={stats['cached']})"
     )
+    try:
+        from story_pipeline.telegram_notifier import RUN_TRACKER
+        ai_cnt = stats["i2v"] + stats["t2v"]
+        px_cnt = stats["parallax"]
+        cached_cnt = stats["cached"]
+        engine_names = sorted({v for v in _SCENE_ENGINE_TAGS.values() if v not in ("2.5D Parallax", "Cached Clip")})
+        primary_lbl = "/".join(engine_names[:2]) if engine_names else "2.5D Parallax"
+        if ai_cnt and px_cnt:
+            vid_summary = f"{primary_lbl} ({ai_cnt}) + Motion ({px_cnt})"
+        elif ai_cnt:
+            vid_summary = f"{primary_lbl} ({ai_cnt}/{len(scenes)})"
+        elif cached_cnt and px_cnt == 0:
+            vid_summary = f"Cached Video ({cached_cnt}/{len(scenes)})"
+        else:
+            vid_summary = f"2.5D Parallax ({px_cnt}/{len(scenes)})"
+        RUN_TRACKER.record_stage_model(
+            "Video",
+            vid_summary,
+            is_backup=(ai_cnt == 0 and cached_cnt == 0),
+            retries=_VIDEO_FAIL_COUNT,
+        )
+    except Exception as exc:
+        log_recoverable_error("text_to_video_engine.run_tracker", exc)
     return result, stats
