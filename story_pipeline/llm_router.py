@@ -195,6 +195,7 @@ def _build_provider_candidates(role: str = "general") -> list[tuple[str, str, st
         "nvidia/nemotron-3.5-bolt-e4b",
     ]
     gem_fast = [
+        "gemini-3.6-flash",
         "gemini-3.1-flash-lite",
         "gemini-3.5-flash-lite",
         "gemini-3.5-flash",
@@ -210,7 +211,7 @@ def _build_provider_candidates(role: str = "general") -> list[tuple[str, str, st
                 candidates.append((f"Gemini ({gm})", "gemini", gemini_key, gm))
     elif role == "script_retry":
         if gemini_key:
-            for gm in ["gemini-3.1-flash-lite", "gemini-3.5-flash-lite"]:
+            for gm in ["gemini-3.6-flash", "gemini-3.1-flash-lite", "gemini-3.5-flash-lite"]:
                 candidates.append((f"Gemini ({gm})", "gemini", gemini_key, gm))
         if nvidia_key:
             for nm in nim_gen:
@@ -218,6 +219,8 @@ def _build_provider_candidates(role: str = "general") -> list[tuple[str, str, st
         if gemini_key:
             candidates.append(("Gemini (gemini-3.5-flash)", "gemini", gemini_key, "gemini-3.5-flash"))
     elif role == "script":
+        if gemini_key:
+            candidates.append(("Gemini (gemini-3.6-flash)", "gemini", gemini_key, "gemini-3.6-flash"))
         if nvidia_key:
             candidates.append((f"NVIDIA NIM ({nim_gen[0]})", "openai", f"https://integrate.api.nvidia.com/v1/chat/completions|{nvidia_key}", nim_gen[0]))
         if gemini_key:

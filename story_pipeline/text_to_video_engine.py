@@ -57,12 +57,13 @@ except ImportError as exc:
     _SSL_CONTEXT = ssl.create_default_context()
 
 try:
-    from PIL import Image, ImageChops, ImageStat
+    from PIL import Image, ImageChops, ImageFilter, ImageStat
     PIL_AVAILABLE = True
 except ImportError as exc:
     log_recoverable_error("text_to_video_engine.pil", exc)
     Image = None
     ImageChops = None
+    ImageFilter = None
     ImageStat = None
     PIL_AVAILABLE = False
 
@@ -775,7 +776,180 @@ def _try_pexels_stock_video(scene: dict, target_duration: float, output_path: Pa
     return False
 
 
-# ─── TIER 5: LOCAL CINEMATIC 2.5D PARALLAX FALLBACK ──────────────────────────
+# ─── TIER 5: DEPTH-ANYTHING V2 3D PARALLAX + ZOOMPAN FALLBACK ────────────────
+_DEPTH_PIPE = None  # None = unloaded, False = disabled/unavailable
+
+
+def _get_depth_pipeline():
+    global _DEPTH_PIPE
+    if _DEPTH_PIPE is not None:
+        return _DEPTH_PIPE if _DEPTH_PIPE else None
+    if os.getenv("DISABLE_DEPTH_PARALLAX", "false").lower() in ("true", "1", "yes"):
+        _DEPTH_PIPE = False
+        return None
+    try:
+        import warnings
+        import transformers
+        from transformers import pipeline
+        prev_level = transformers.logging.get_verbosity()
+        transformers.logging.set_verbosity_error()
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            try:
+                _DEPTH_PIPE = pipeline(
+                    task="depth-estimation",
+                    model="depth-anything/Depth-Anything-V2-Small-hf",
+                    device="cpu",
+                    use_fast=True,
+                )
+            except Exception:
+                _DEPTH_PIPE = pipeline(
+                    task="depth-estimation",
+                    model="depth-anything/Depth-Anything-V2-Small-hf",
+                    device="cpu",
+                )
+            finally:
+                transformers.logging.set_verbosity(prev_level)
+        return _DEPTH_PIPE
+    except Exception as exc:
+        log_recoverable_error("text_to_video_engine.depth_pipe", exc)
+        _DEPTH_PIPE = False
+        return None
+
+
+def _compute_depth_map(img_path: Path, size: tuple[int, int]):
+    """Runs Depth-Anything-V2-Small on CPU (~0.5s) and returns normalized smooth depth map [0..1]."""
+    if not PIL_AVAILABLE:
+        return None
+    pipe = _get_depth_pipeline()
+    if pipe is None:
+        return None
+    try:
+        import numpy as np
+        with Image.open(img_path) as im:
+            rgb = im.convert("RGB").resize(size, Image.Resampling.LANCZOS)
+            res = pipe(rgb.resize((384, 682), Image.Resampling.BILINEAR))
+            depth_raw = res["depth"].resize(size, Image.Resampling.BILINEAR).convert("L")
+            arr_raw = np.asarray(depth_raw, dtype=np.float32)
+            if float(np.std(arr_raw)) < 12.0:
+                return None
+            # Heavy smooth filter guarantees stretch transitions without tear seams or double ghosts
+            depth_smooth = depth_raw.filter(ImageFilter.GaussianBlur(radius=16))
+            arr = np.asarray(depth_smooth, dtype=np.float32) / 255.0
+            lo, hi = np.percentile(arr, [5, 95])
+            d_norm = np.clip((arr - lo) / max(float(hi - lo), 1e-3), 0.0, 1.0)
+            return rgb, d_norm
+    except Exception as exc:
+        log_recoverable_error("text_to_video_engine.depth_map", exc)
+        return None
+
+
+def _synthesize_depth_3d_parallax(scene: dict, img_path: Path, output_path: Path, duration: float) -> bool:
+    """Renders halo-free 3D depth-warped parallax + shallow DoF bokeh using Depth-Anything-V2."""
+    work_w, work_h = 720, 1280
+    depth_data = _compute_depth_map(img_path, (work_w, work_h))
+    if depth_data is None:
+        return False
+
+    proc = None
+    try:
+        import numpy as np
+        import torch
+        import torch.nn.functional as F
+
+        rgb, d_norm = depth_data
+        # Subtle lens bokeh pre-blend on far background only (foreground subject stays sharp)
+        sharp_np = np.asarray(rgb, dtype=np.float32)
+        blur_np = np.asarray(rgb.filter(ImageFilter.GaussianBlur(radius=1.6)), dtype=np.float32)
+        dof_weight = np.clip((d_norm - 0.15) * 1.35, 0.25, 1.0)[..., None]
+        comp_np = (sharp_np * dof_weight + blur_np * (1.0 - dof_weight)) / 255.0
+
+        src_t = torch.from_numpy(comp_np).permute(2, 0, 1).unsqueeze(0).contiguous()
+        d_t = torch.from_numpy(d_norm).unsqueeze(0)
+        ys, xs = torch.meshgrid(
+            torch.linspace(-1.0, 1.0, work_h, dtype=torch.float32),
+            torch.linspace(-1.0, 1.0, work_w, dtype=torch.float32),
+            indexing="ij",
+        )
+        xs = xs.unsqueeze(0)
+        ys = ys.unsqueeze(0)
+
+        fps = 30
+        total_frames = max(30, int(round(duration * fps)))
+        beat = (scene.get("beat_number", 1) - 1) % 5 + 1
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        cmd = [
+            "ffmpeg", "-y",
+            "-f", "rawvideo", "-pix_fmt", "rgb24",
+            "-s", f"{work_w}x{work_h}", "-r", str(fps), "-i", "pipe:0",
+            "-vf", "scale=1080:1920:flags=lanczos,eq=saturation=1.12:contrast=1.05,vignette=PI/5,format=yuv420p",
+            "-c:v", "libx264", "-preset", "ultrafast", "-crf", "21",
+            "-an", str(output_path),
+        ]
+        proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+
+        chunk = 16
+        p_all = np.linspace(0.0, 1.0, total_frames, dtype=np.float32)
+        with torch.no_grad():
+            for start in range(0, total_frames, chunk):
+                ps = torch.from_numpy(p_all[start : start + chunk]).view(-1, 1, 1)
+                b = ps.shape[0]
+                depth_factor = 0.20 + 0.80 * d_t
+                if beat == 1:
+                    zoom = 1.04 + 0.07 * ps + 0.045 * ps * d_t
+                    pan_x = 0.024 * torch.sin(torch.pi * ps) * depth_factor
+                    pan_y = -0.012 * torch.cos(torch.pi * ps) * depth_factor
+                elif beat == 2:
+                    zoom = 1.12 - 0.07 * ps + 0.040 * (1.0 - ps) * d_t
+                    pan_x = -0.024 * torch.sin(torch.pi * ps) * depth_factor
+                    pan_y = 0.012 * torch.sin(torch.pi * ps) * depth_factor
+                elif beat == 3:
+                    zoom = 1.05 + 0.07 * ps + 0.045 * ps * d_t
+                    pan_x = 0.016 * torch.cos(torch.pi * ps) * depth_factor
+                    pan_y = -0.024 * (ps - 0.5) * depth_factor
+                elif beat == 4:
+                    zoom = 1.06 + 0.08 * ps + 0.050 * ps * d_t
+                    pan_x = -0.022 * (ps - 0.5) * depth_factor
+                    pan_y = 0.016 * (ps - 0.5) * depth_factor
+                else:
+                    zoom = 1.13 - 0.08 * ps + 0.040 * (1.0 - ps) * d_t
+                    pan_x = 0.020 * torch.sin(torch.pi * ps) * depth_factor
+                    pan_y = -0.010 * torch.sin(torch.pi * ps) * depth_factor
+
+                gx = xs / zoom + pan_x
+                gy = ys / zoom + pan_y
+                grid = torch.stack([gx, gy], dim=-1)
+                warped = F.grid_sample(
+                    src_t.expand(b, -1, -1, -1),
+                    grid,
+                    mode="bilinear",
+                    padding_mode="border",
+                    align_corners=True,
+                )
+                frames_u8 = (warped.permute(0, 2, 3, 1).clamp(0.0, 1.0) * 255.0).byte().numpy()
+                proc.stdin.write(frames_u8.tobytes())
+
+        proc.stdin.close()
+        rc = proc.wait(timeout=90)
+        if rc != 0:
+            err = proc.stderr.read().decode(errors="ignore")[-300:] if proc.stderr else ""
+            log_recoverable_error("text_to_video_engine.depth_3d_ffmpeg", RuntimeError(f"rc={rc} {err}"))
+            output_path.unlink(missing_ok=True)
+            return False
+        ok = _probe_duration(output_path) >= (duration - 0.35) and _verify_ai_motion(output_path, min_diff=2.0)
+        if not ok:
+            output_path.unlink(missing_ok=True)
+        return ok
+    except Exception as exc:
+        log_recoverable_error("text_to_video_engine.depth_3d_render", exc)
+        output_path.unlink(missing_ok=True)
+        return False
+    finally:
+        if proc is not None and proc.poll() is None:
+            proc.kill()
+            proc.wait()
+
+
 def _synthesize_parallax(scene: dict, img_path: Path, output_path: Path, duration: float) -> Path:
     """
     Generates a smooth 1080x1920 @ 30fps Ken Burns parallax motion clip from a static image.
@@ -904,7 +1078,10 @@ def generate_scene_video(
     if not fb_img.exists():
         raise RuntimeError(f"Scene {beat}: Cloud T2V failed and no fallback image exists at {fb_img}.")
 
-    log_print(f"  ⚡ [VideoEngine] Using local 2.5D cinematic parallax fallback ({target_duration:.2f}s)...")
+    log_print(f"  ⚡ [VideoEngine] Synthesizing Depth-Anything 3D / parallax motion ({target_duration:.2f}s)...")
+    if _synthesize_depth_3d_parallax(scene, fb_img, output_path, target_duration):
+        _SCENE_ENGINE_TAGS[beat] = "Depth-3D Parallax"
+        return output_path, "parallax"
     _synthesize_parallax(scene, fb_img, output_path, target_duration)
     _SCENE_ENGINE_TAGS[beat] = "2.5D Parallax"
     return output_path, "parallax"
@@ -959,16 +1136,18 @@ def generate_all_scene_videos(
         ai_cnt = stats["i2v"] + stats["t2v"]
         px_cnt = stats["parallax"]
         cached_cnt = stats["cached"]
-        engine_names = sorted({v for v in _SCENE_ENGINE_TAGS.values() if v not in ("2.5D Parallax", "Cached Clip")})
-        primary_lbl = "/".join(engine_names[:2]) if engine_names else "2.5D Parallax"
+        engine_names = sorted({v for v in _SCENE_ENGINE_TAGS.values() if v not in ("2.5D Parallax", "Depth-3D Parallax", "Cached Clip")})
+        has_depth = any(v == "Depth-3D Parallax" for v in _SCENE_ENGINE_TAGS.values())
+        px_label = "Depth-3D Parallax" if has_depth else "2.5D Parallax"
+        primary_lbl = "/".join(engine_names[:2]) if engine_names else px_label
         if ai_cnt and px_cnt:
-            vid_summary = f"{primary_lbl} ({ai_cnt}) + Motion ({px_cnt})"
+            vid_summary = f"{primary_lbl} ({ai_cnt}) + {px_label} ({px_cnt})"
         elif ai_cnt:
             vid_summary = f"{primary_lbl} ({ai_cnt}/{len(scenes)})"
         elif cached_cnt and px_cnt == 0:
             vid_summary = f"Cached Video ({cached_cnt}/{len(scenes)})"
         else:
-            vid_summary = f"2.5D Parallax ({px_cnt}/{len(scenes)})"
+            vid_summary = f"{px_label} ({px_cnt}/{len(scenes)})"
         RUN_TRACKER.record_stage_model(
             "Video",
             vid_summary,
