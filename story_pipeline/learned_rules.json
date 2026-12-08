@@ -8,7 +8,7 @@
     "Ensure natural punctuation without ellipsis pauses so edge-tts emits clean word boundaries.",
     "Repeat the protagonist's exact clothing/features (character_dna) in every scene video_prompt.",
     "Every video_prompt must specify bold camera movement plus moving foreground elements (sparks, waves, debris).",
-    "Anchor every claim in concrete facts/numbers and tie Scene 5 cleanly back to Scene 1 on 'The acoustic signature of tuberculosis: Wh'.",
+    "Never extrapolate unverified statistics or domain-alien disasters; cite ONLY exact facts from the headline.",
     "Open Scene 1 with an immediate stakes-first discovery, paradox, or tension fact under 18 words (no slow throat-clearing)."
   ],
   "winning_patterns": [

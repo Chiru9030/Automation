@@ -7,18 +7,17 @@ Inject using POSITIVE_TEMPLATE.format(**vars) and NEGATIVE_BASE.
 
 # ─── POSITIVE PROMPT TEMPLATE ────────────────────────────────────────────────
 POSITIVE_TEMPLATE = """{visual_prompt}, {visual_anchor}, {character_dna}, \
-Unreal Engine 5 cinematic render, volumetric god-rays, ray-traced reflections, \
-physically-based lighting, subsurface scattering, 8k resolution, \
-ultra-detailed textures, {style_tokens}, \
-vertical 9:16 frame composition, 1080x1920, masterpiece"""
+photorealistic cinematic depth of field, atmospheric volumetric lighting, \
+rich natural textures, crisp micro-detail, sharp focal subject, \
+{style_tokens}, vertical 9:16 frame composition, 1080x1920"""
 
 STYLE_TOKENS = {
-    "sci-fi": "hyper-realistic dark sci-fi, cold cyan volumetric rim lighting, neon atmospheric haze, moody contrast",
-    "comedy": "3D Pixar animation, vibrant saturated colors, Disney cinematic lighting, expressive character design",
-    "horror": "unsettling cinematic horror, deep shadows, single cold spotlight, volumetric fog, Blender Cycles render",
-    "nature": "photorealistic nature documentary, golden hour warm sunlight, shallow depth-of-field, National Geographic",
-    "historical": "period-accurate historical render, warm sepia-toned cinematic, detailed environment design",
-    "default": "cinematic photoreal render, balanced studio lighting, high color fidelity, IMAX quality"
+    "sci-fi": "dark futuristic cinematic frame, subtle cyan rim light, volumetric atmospheric haze, IMAX filmic contrast",
+    "comedy": "vibrant Pixar-inspired 3D animation, warm rim light, expressive facial detail, crisp global illumination",
+    "horror": "chilling cinematic thriller lighting, deep dramatic chiaroscuro, cold beam through dark fog, analog film grain",
+    "nature": "National Geographic wildlife macro photography, golden hour side-lighting, shallow depth-of-field, natural lens bokeh",
+    "historical": "authentic historical documentary cinematography, natural overcast film stock, tactile period architecture, warm tungsten glow",
+    "default": "IMAX documentary cinematography, razor-sharp hero subject, natural volumetric lighting, high dynamic range contrast"
 }
 
 # ─── NEGATIVE PROMPT ─────────────────────────────────────────────────────────

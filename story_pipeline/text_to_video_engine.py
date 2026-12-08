@@ -82,6 +82,7 @@ _CIRCUIT = {
     "cosmos": True,
     "nasa_video": True,
     "wikimedia_video": True,
+    "archive_video": True,
     "pexels": True,
     "pollinations": True,
 }
@@ -739,6 +740,54 @@ def _try_wikimedia_video(scene: dict, target_duration: float, output_path: Path)
     return False
 
 
+def _try_archive_video(scene: dict, target_duration: float, output_path: Path) -> bool:
+    """Zero-key Internet Archive public-domain HD footage search (matches search_query nouns)."""
+    if not _CIRCUIT.get("archive_video", True):
+        return False
+    sq = (scene.get("search_query") or "").strip()
+    words = [w.lower().strip(".,!?\"'") for w in sq.split() if len(w) >= 4][:3]
+    if len(words) < 2:
+        return False
+    query = " AND ".join(words)
+    try:
+        search_url = "https://archive.org/advancedsearch.php?" + urllib.parse.urlencode({
+            "q": f"({query}) AND mediatype:movies AND format:h.264",
+            "fl[]": "identifier,title",
+            "sort[]": "downloads desc",
+            "rows": "4",
+            "output": "json",
+        })
+        req = urllib.request.Request(search_url, headers={"User-Agent": HEADERS_JSON["User-Agent"]})
+        with urllib.request.urlopen(req, timeout=10, context=_SSL_CONTEXT) as resp:
+            docs = ((json.loads(resp.read().decode("utf-8")).get("response") or {}).get("docs")) or []
+        for doc in docs:
+            ident = doc.get("identifier")
+            title_low = str(doc.get("title", "")).lower()
+            if not ident or not any(w in title_low for w in words):
+                continue
+            meta_url = f"https://archive.org/metadata/{urllib.parse.quote(str(ident))}/files"
+            with urllib.request.urlopen(urllib.request.Request(meta_url, headers={"User-Agent": HEADERS_JSON["User-Agent"]}), timeout=10, context=_SSL_CONTEXT) as mr:
+                files = (json.loads(mr.read().decode("utf-8"))).get("result") or []
+            mp4s = [
+                f"https://archive.org/download/{urllib.parse.quote(str(ident))}/{urllib.parse.quote(str(f.get('name', '')))}"
+                for f in files
+                if str(f.get("name", "")).lower().endswith(".mp4") and int(f.get("size") or 0) < 80_000_000
+            ]
+            cand = next((u for u in mp4s if u not in _USED_BROLL_URLS), None)
+            if not cand:
+                continue
+            tmp = output_path.with_suffix(".arch.mp4")
+            try:
+                if _stream_remote_clip_slice(cand, tmp, target_duration) and _save_and_validate_ai_clip(tmp, output_path, target_duration, f"Archive.org ({sq[:24]})"):
+                    _USED_BROLL_URLS.add(cand)
+                    return True
+            finally:
+                tmp.unlink(missing_ok=True)
+    except Exception as exc:
+        log_recoverable_error("text_to_video_engine.archive_video", exc)
+    return False
+
+
 def _try_pexels_stock_video(scene: dict, target_duration: float, output_path: Path) -> bool:
     pexels_key = _clean_secret("PEXELS_API_KEY")
     if not _CIRCUIT["pexels"] or not pexels_key:
@@ -1065,8 +1114,13 @@ def generate_scene_video(
         _SCENE_ENGINE_TAGS[beat] = "NASA Public Video"
         return output_path, "t2v"
 
-    if is_t2v and _try_wikimedia_video(scene, target_duration, output_path):
+    # Prioritize real motion video clips in BOTH i2v and t2v when AI ZeroGPU quota hits
+    if _try_wikimedia_video(scene, target_duration, output_path):
         _SCENE_ENGINE_TAGS[beat] = "Wikimedia Video"
+        return output_path, "t2v"
+
+    if _try_archive_video(scene, target_duration, output_path):
+        _SCENE_ENGINE_TAGS[beat] = "Archive HD Video"
         return output_path, "t2v"
 
     if _try_pexels_stock_video(scene, target_duration, output_path):

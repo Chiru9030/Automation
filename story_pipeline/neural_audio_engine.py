@@ -57,15 +57,15 @@ def get_voice_for_beat(
     base_rate = int(base["rate"].replace("%", "").replace("+", ""))
     base_pitch = int(base["pitch"].replace("Hz", "").replace("+", ""))
 
-    # Emotional storytelling arc: deliberate gravitas on Hook (Beat 1) & Payoff (Final Beat), urgent drive on Climax
+    # Emotional storytelling arc: punchy hook (Beat 1), steady clarity (2-3), high-drive climax (4), resonant close
     if beat_number == 1:
-        arc_rate, arc_pitch = -2, -1
+        arc_rate, arc_pitch = +1, +0
     elif beat_number >= total_beats:
-        arc_rate, arc_pitch = -2, -1
+        arc_rate, arc_pitch = +0, -1
     elif beat_number == max(2, total_beats - 1):
-        arc_rate, arc_pitch = +2, +1
+        arc_rate, arc_pitch = +3, +1
     else:
-        arc_rate, arc_pitch = +0, 0
+        arc_rate, arc_pitch = +1, 0
 
     return {
         "voice": base["voice"],
@@ -88,6 +88,7 @@ def get_audio_duration(file_path: Path) -> float:
         result = subprocess.run(cmd, capture_output=True, text=True, check=True)
         return float(result.stdout.strip())
     except Exception as e:
+        log_recoverable_error("neural_audio_engine.probe_duration", e)
         return 4.0
 
 
@@ -170,22 +171,25 @@ async def synthesize_beat_audios(beats: list[dict], episode_num: int = 1) -> lis
 
         audio_path.write_bytes(audio_bytes)
 
-        # Studio Voice Mastering + Trailing-Only Silence Trim (preserves t=0 WordBoundary sync to the ms)
+        # Clean broadcast voice mastering (de-boxed, de-essed, zero double-EQ stacking) at 48kHz 320k
         temp_raw = audio_path.with_suffix(".raw.mp3")
         try:
             audio_path.rename(temp_raw)
             master_chain = (
+                "aresample=48000,"
                 "areverse,silenceremove=start_periods=1:start_duration=0.04:start_threshold=-46dB,areverse,"
-                "highpass=f=75,"
-                "equalizer=f=150:t=q:w=1.1:g=2.5,"
-                "equalizer=f=950:t=q:w=1.4:g=-1.5,"
-                "equalizer=f=3400:t=q:w=1.2:g=2.8,"
-                "acompressor=threshold=-20dB:ratio=2.8:attack=5:release=60:makeup=1.5,"
-                "loudnorm=I=-14:TP=-1.5:LRA=7"
+                "highpass=f=85,"
+                "equalizer=f=135:t=q:w=1.0:g=2.0,"
+                "equalizer=f=400:t=q:w=1.6:g=-2.2,"
+                "equalizer=f=2850:t=q:w=1.4:g=1.4,"
+                "equalizer=f=6800:t=q:w=2.0:g=-2.0,"
+                "acompressor=threshold=-18dB:ratio=3.0:attack=4:release=85:makeup=2.0,"
+                "alimiter=limit=0.92"
             )
             cmd_mastering = [
                 "ffmpeg", "-y", "-i", str(temp_raw),
                 "-af", master_chain,
+                "-ar", "48000", "-ac", "2", "-b:a", "320k",
                 str(audio_path),
             ]
             subprocess.run(cmd_mastering, check=True, capture_output=True)

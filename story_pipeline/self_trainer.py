@@ -27,8 +27,8 @@ DEFAULT_CALIBRATION: dict[str, Any] = {
     "max_script_words": 120,
     "min_script_words": 80,
     "image_retry_delay_seconds": 25,
-    "primary_gemini_model": "gemini-3.5-flash-lite",
-    "audio_speed_rate": "-2%",
+    "primary_gemini_model": "gemini-3.5-flash",
+    "audio_speed_rate": "+0%",
     "strict_llm_min_score": 7.5,
     "video_min_motion_diff": 3.5,
     "total_failures_triaged": 0,
@@ -81,6 +81,11 @@ def load_learned_rules() -> dict[str, Any]:
             loaded = json.loads(LEARNED_RULES_FILE.read_text(encoding="utf-8"))
             if isinstance(loaded, dict):
                 rules.update(loaded)
+                # Strip any old polluted single-episode title rules accidentally appended in earlier runs
+                rules["avoid_patterns"] = [
+                    r for r in rules.get("avoid_patterns", [])
+                    if isinstance(r, str) and " on '" not in r and len(r) <= 180
+                ][-10:]
         except Exception as exc:
             log_recoverable_error("self_trainer.load_learned_rules", exc)
     return rules
@@ -143,9 +148,13 @@ def learn_from_rejection(gate_name: str, reason: str, script_data: dict | None =
         new_rule = "Every video_prompt must specify bold camera movement plus moving foreground elements (sparks, waves, debris)."
     elif "sync" in low or "subtitle" in low or "marginv" in low:
         new_rule = "Ensure natural punctuation without ellipsis pauses so edge-tts emits clean word boundaries."
-    elif ("quality score" in low or "strict critic score" in low) and script_data:
-        topic = script_data.get("title") or script_data.get("episode_title") or "recent script"
-        new_rule = f"Anchor every claim in concrete facts/numbers and tie Scene 5 cleanly back to Scene 1 on '{str(topic)[:42]}'."
+    elif "quality score" in low or "strict critic score" in low:
+        if "hallucinat" in low or "contradict" in low or "pseudoscien" in low:
+            new_rule = "Never extrapolate or invent unverified statistics or domain-alien disasters; cite ONLY exact facts from the headline."
+        elif "repetitive" in low or "density" in low:
+            new_rule = "Give every scene a unique physical setting, concrete cause-and-effect mechanism, and zero repeated filler lines."
+        else:
+            new_rule = "Ensure Scene 1 opens with sharp stakes, Beats 2-4 escalate concretely, and Scene 5 completes the opening loop."
 
     if new_rule:
         avoid = [a for a in rules.get("avoid_patterns", []) if a != new_rule]

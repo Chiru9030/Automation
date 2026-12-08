@@ -7,22 +7,21 @@ Used by text_to_video_engine.py when calling Wan2.1, CogVideoX, etc.
 
 # ─── CAMERA MOTION TO CINEMATIC DESCRIPTION ──────────────────────────────────
 CAMERA_MOTION_MAP = {
-    "smooth-zoom-in": "slow dramatic camera dolly forward push-in into the scene, smooth continuous motion, 60fps",
-    "smooth-lateral-pan-right": "cinematic 24mm tracking pan shot moving smoothly from left to right",
-    "vertical-tilt-reveal": "Dutch-angle 35mm vertical tilt reveal moving dynamically from low to high",
-    "climax-pull-back": "high-velocity wide-angle epic scope pull-back revealing catastrophic scale",
-    "loop-convergence-zoom": "centered 50mm portrait camera convergence zoom matching opening framing",
-    "dramatic-pulse": "suspenseful high-tension camera zoom with rapid focus pull and intense lighting",
-    "pan-right": "cinematic slow tracking pan shot moving smoothly left to right",
-    "rapid-push-in-shake": "rapid 10mm push-in punch with subtle handheld micro-shake and motion blur",
+    "smooth-zoom-in": "smooth steady gimbal dolly push-in toward the foreground subject with drifting foreground dust and depth separation",
+    "smooth-lateral-pan-right": "fluid 24mm Steadicam lateral tracking glide from left to right across multi-layered depth planes",
+    "vertical-tilt-reveal": "cinematic 35mm crane tilt upward from floor detail to looming upper scale with moving light rays",
+    "climax-pull-back": "dynamic wide-angle drone pullback revealing vast environmental scale and active motion",
+    "loop-convergence-zoom": "controlled 50mm push-in converging cleanly on core subject with subtle rim-light sweep",
+    "dramatic-pulse": "tense optical rack focus shifting from blurred foreground object to sharp moving hero subject",
+    "pan-right": "smooth documentary tracking pan gliding left to right with parallax depth offset",
+    "rapid-push-in-shake": "energetic low-angle push-in punch with kinetic energy and atmospheric particle drift",
 }
 
 # ─── MASTER STYLE TOKENS (appended to every video prompt) ────────────────────
 VIDEO_MASTER_SUFFIX = (
-    "continuous fluid motion, physically accurate dynamics, "
-    "Unreal Engine 5 cinematic render, volumetric god-rays, ray-traced reflections, "
-    "physically-based lighting, 8k resolution, vivid saturated colors, "
-    "vertical 9:16 frame composition 1080x1920, masterpiece quality"
+    "continuous natural physical motion, moving environment elements, dynamic lighting shift, "
+    "photorealistic cinema camera movement, razor-sharp focus on foreground subject, "
+    "vertical 9:16 composition 1080x1920, zero static frames"
 )
 
 VIDEO_NEGATIVE_PROMPT = (

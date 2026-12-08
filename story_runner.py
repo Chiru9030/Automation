@@ -23,6 +23,7 @@ from story_pipeline.structured_log import log_print
 
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -98,7 +99,7 @@ from story_pipeline.backlog_publisher import (
     dequeue_backlog_episode,
 )
 from story_pipeline.storage_cleaner import cleanup_storage
-from story_pipeline.training_pipeline import trigger_failure_training
+from story_pipeline.training_pipeline import auto_heal_pipeline_state, trigger_failure_training
 from audio_generator import generate_music_for_genre
 from main import upload_to_youtube, upload_to_instagram
 
@@ -161,13 +162,14 @@ def render_with_remotion(cmd: list, cwd: str, out_file: Path) -> bool:
     return False
 
 
-PIPELINE_VERSION = "v2.0.0"
+PIPELINE_VERSION = "v2.3.0"
 
 def process_next_story(custom_topic: str | None = None, publish: bool = True) -> dict:
     RUN_TRACKER.reset()
     log_print("\n==================================================================")
     log_print(f" 🚀 Autonomous Viral Story Video Pipeline ({PIPELINE_VERSION}) Initiated")
     log_print("==================================================================")
+    auto_heal_pipeline_state()
     print_daily_monthly_budget_banner()
 
     current_stage = "Stage 1: Trending News Viral Topic Generator"
@@ -247,6 +249,9 @@ def process_next_story(custom_topic: str | None = None, publish: bool = True) ->
                             "episode": queued_ep,
                             "reason": yt_res,
                         }
+                else:
+                    log_print(f"🧹 [Backlog Queue Engine] Purging stale Ep #{queued_ep} (file missing on runner: {vid_p.name})")
+                    dequeue_backlog_episode(queued_ep)
             elif not allowed_today:
                 # Daily quota reached and queue already exists; skip unneeded re-rendering until PT reset
                 log_print(f"🛑 [Quota Gate] {quota_msg} Daily upload limit cleanly honored.")
@@ -554,6 +559,10 @@ def process_next_story(custom_topic: str | None = None, publish: bool = True) ->
             t2v_count=video_stats.get("t2v", 0),
             parallax_count=video_stats.get("parallax", 0),
         )
+        RUN_TRACKER.critic_score = llm_eval_score
+        _real_vid = video_stats.get("i2v", 0) + video_stats.get("t2v", 0) + video_stats.get("cached", 0)
+        _px_vid = video_stats.get("parallax", 0)
+        RUN_TRACKER.video_mix = f"🎥 {_real_vid} Real · {_px_vid} 3D"
 
         # -------------------------------------------------------------
         # High-CTR Thumbnail Generation
@@ -584,13 +593,19 @@ def process_next_story(custom_topic: str | None = None, publish: bool = True) ->
         current_stage = "Stage 7: Multi-Platform Publishing"
         
         # High-CTR Title A/B/C Split-Testing Suite (Strictly <= 95 characters for YouTube API compliance)
-        clean_concept = chapter_title.replace("What happens if you ", "").replace("What happens if ", "").replace("What if you ", "").replace("What if ", "").strip("?!. ")
-        short_concept = clean_concept[:45].strip()
+        clean_concept = re.sub(
+            r"^(?:What happens if you(?: accidentally)?|What happens if|What if you(?: accidentally)?|What if)\s+",
+            "",
+            chapter_title,
+            flags=re.IGNORECASE,
+        ).strip("?!. ")
+        clean_concept = (clean_concept[:1].upper() + clean_concept[1:]) if clean_concept else chapter_title[:45]
+        short_concept = clean_concept[:42].strip()
         short_chapter = chapter_title[:55].strip()
         title_variants = [
             f"{short_chapter} (Ep {ep_num}) #shorts"[:95],
-            f"The Truth Behind {short_concept} (Part {ep_num}) #shorts"[:95],
-            f"Inside {short_concept} (Ep {ep_num}) #shorts"[:95],
+            f"The Shocking Truth: {short_concept} (Ep {ep_num}) #shorts"[:95],
+            f"Inside: {short_concept} (Ep {ep_num}) #shorts"[:95],
         ]
         variant_labels = ["VARIANT_A (Direct Hook)", "VARIANT_B (Revelation)", "VARIANT_C (Deep Dive)"]
         chosen_title_idx = ep_num % len(title_variants)

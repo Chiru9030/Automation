@@ -14,38 +14,41 @@ from pathlib import Path
 TYPOGRAPHY_PRESETS = [
     {
         "id": "hormozi_punch",
-        "name": "Hormozi Punch",
-        "font": "Impact",
-        "size": 68,
+        "name": "Hormozi Gold",
+        "font": "Anton",
+        "size": 86,
         "primary": "&H00FFFFFF&",     # Pure Crisp White
+        "upcoming": "&H00B8C2D4&",    # Soft Cool Silver (guides reading eye)
         "secondary": "&H0000E5FF&",   # Electric Gold Yellow
-        "default_highlight": r"{\c&H0000E5FF&}",
+        "default_highlight": "&H0000E5FF&",
         "outline": 7,
-        "shadow": 3,
+        "shadow": 4,
         "scale_pop": 116,
     },
     {
         "id": "mrbeast_lime",
-        "name": "MrBeast Lime",
-        "font": "Arial Black",
-        "size": 64,
+        "name": "Creator Lime",
+        "font": "Anton",
+        "size": 86,
         "primary": "&H00FFFFFF&",     # Pure Crisp White
-        "secondary": "&H0055FF44&",   # Crisp Neon Lime Green
-        "default_highlight": r"{\c&H0055FF44&}",
+        "upcoming": "&H00B8C2D4&",
+        "secondary": "&H0066FF55&",   # Crisp Neon Mint Green
+        "default_highlight": "&H0066FF55&",
         "outline": 7,
-        "shadow": 3,
+        "shadow": 4,
         "scale_pop": 116,
     },
     {
         "id": "cyber_cyan",
         "name": "Cyber Cyan",
-        "font": "Arial Black",
-        "size": 64,
+        "font": "Anton",
+        "size": 84,
         "primary": "&H00FFFFFF&",     # Ice White
+        "upcoming": "&H00B8C2D4&",
         "secondary": "&H00FFE600&",   # High-Contrast Electric Cyan
-        "default_highlight": r"{\c&H00FFE600&}",
+        "default_highlight": "&H00FFE600&",
         "outline": 7,
-        "shadow": 3,
+        "shadow": 4,
         "scale_pop": 115,
     },
 ]
@@ -72,14 +75,28 @@ def format_ass_time(seconds: float) -> str:
     return f"{hrs}:{mins:02d}:{secs:02d}.{cs:02d}"
 
 
-def build_subtitle_chunks(words: list[dict], max_words_per_chunk: int = 3) -> list[dict]:
-    """Groups individual words into punchy 2-3 word display chunks."""
+def build_subtitle_chunks(words: list[dict], max_words_per_chunk: int = 3, max_chars: int = 16) -> list[dict]:
+    """Groups words into crisp single-line mobile chunks (never wrapping awkwardly)."""
     if not words:
         return []
 
     chunks = []
-    for i in range(0, len(words), max_words_per_chunk):
-        group = words[i:i + max_words_per_chunk]
+    idx = 0
+    while idx < len(words):
+        group = []
+        char_len = 0
+        while idx < len(words) and len(group) < max_words_per_chunk:
+            w_txt = str(words[idx].get("word", "")).strip()
+            projected = char_len + len(w_txt) + (1 if group else 0)
+            if group and projected > max_chars:
+                break
+            group.append(words[idx])
+            char_len = projected
+            idx += 1
+        if not group:
+            group = [words[idx]]
+            idx += 1
+
         chunks.append({
             "chunk_id": len(chunks),
             "text": " ".join(w["word"] for w in group).upper(),
@@ -92,54 +109,60 @@ def build_subtitle_chunks(words: list[dict], max_words_per_chunk: int = 3) -> li
                     "end_frame": w["end_frame"],
                 }
                 for w in group
-            ]
+            ],
         })
 
-    # Extend chunk display until next chunk starts to prevent jarring blank flickers
+    # Keep chunks continuous between quick phrases without blank flicker
     for i in range(len(chunks) - 1):
         if chunks[i]["end_frame"] < chunks[i + 1]["start_frame"]:
-            chunks[i]["end_frame"] = chunks[i + 1]["start_frame"]
+            gap = chunks[i + 1]["start_frame"] - chunks[i]["end_frame"]
+            if gap <= 8:
+                chunks[i]["end_frame"] = chunks[i + 1]["start_frame"]
 
     return chunks
 
 
+def _normalize_ass_color(raw: str) -> str:
+    val = str(raw).replace(r"{\c", "").replace("}", "").strip()
+    if not val.startswith("&H"):
+        return "&H0000E5FF&"
+    return val if val.endswith("&") else f"{val}&"
+
+
 def get_word_highlight_tags(
     word: str,
-    default_highlight: str = r"{\c&H0000E5FF&}",
+    default_highlight: str = "&H0000E5FF&",
     scale_pop: int = 116,
 ) -> tuple[str, str, str]:
     """
-    Returns crisp razor-sharp kinetic word formatting:
-    - Always keeps a solid jet-black 7px outline (\\3c&H00000000&) with zero blur smudge.
-    - Active word pops smoothly (scale_pop%) with clear high-contrast accent colors.
+    Returns clean inline ASS kinetic tags for the actively spoken word without \\r side effects.
     """
     w_clean = word.lower().strip(".,!?;:\"'")
     emoji = ""
 
-    # High-contrast legible accent fills (ASS BGR hex — framed by solid jet-black outline)
-    if any(c.isdigit() for c in w_clean) or w_clean in [
+    if any(c.isdigit() for c in w_clean) or w_clean in (
         "hundred", "thousand", "million", "billion", "trillion", "zero",
-        "percent", "years", "hours", "seconds", "liters", "miles", "gravity", "double"
-    ]:
-        fill_color = "&H0055FF44&"  # Vivid Mint Green
-    elif w_clean in [
+        "percent", "years", "hours", "seconds", "liters", "miles", "gravity", "double",
+    ):
+        fill_color = "&H0066FF55&"  # Vivid Mint Green
+    elif w_clean in (
         "die", "death", "kill", "destroyed", "terror", "crushed", "shattered",
         "exploded", "fatal", "suffocate", "warning", "catastrophe", "violently",
-        "radiation", "lethal", "toxic", "fall", "collapse", "danger"
-    ]:
-        fill_color = "&H004848FF&"  # Crisp Hot Coral Red
-    elif w_clean in [
+        "radiation", "lethal", "toxic", "fall", "collapse", "danger", "vanish", "dead",
+    ):
+        fill_color = "&H005252FF&"  # Crisp Hot Coral Red
+    elif w_clean in (
         "what", "why", "how", "secret", "never", "mystery", "shocking",
-        "hidden", "truth", "discovered", "impossible", "imagine", "if"
-    ]:
-        fill_color = "&H00FFE600&"  # Crisp Electric Cyan
+        "hidden", "truth", "discovered", "impossible", "imagine", "paradox",
+    ):
+        fill_color = "&H00FFE600&"  # Electric Cyan
     else:
-        fill_color = default_highlight.replace(r"{\c", "").replace("}", "") if r"{\c" in default_highlight else "&H0000E5FF&"
+        fill_color = _normalize_ass_color(default_highlight)
 
-    peak_pop = scale_pop + 10
-    bounce_tags = rf"\t(0,70,\fscx{peak_pop}\fscy{peak_pop})\t(70,150,\fscx{scale_pop}\fscy{scale_pop})"
-    pop_prefix = rf"{{\c{fill_color}\3c&H00000000&\4c&H90000000&{bounce_tags}}}"
-    reset_suffix = r"{\r\fscx100\fscy100\c&H00FFFFFF&\3c&H00000000&}"
+    peak_pop = scale_pop + 6
+    bounce_tags = rf"\t(0,50,\fscx{peak_pop}\fscy{peak_pop})\t(50,125,\fscx{scale_pop}\fscy{scale_pop})"
+    pop_prefix = rf"{{\c{fill_color}\bord8{bounce_tags}}}"
+    reset_suffix = r"{\fscx100\fscy100\bord7\c&H00FFFFFF&}"
     return pop_prefix, emoji, reset_suffix
 
 
@@ -157,21 +180,22 @@ def compile_kinetic_subtitles(
     top_hook_banner: str | None = None,
     riddle_options: list[str] | None = None,
 ) -> Path:
-    """Compiles exact frame-accurate ASS subtitles with persistent top banner and lower-third kinetic karaoke."""
+    """Compiles creator-grade Anton ASS subtitles with persistent hook badge & 3-state karaoke."""
     preset = get_typography_preset(episode_num=episode_num, preset_id=preset_id)
     log_print(f"  ✨ [Typography Engine] Active Subtitle Style: '{preset['name']}' (Font: {preset['font']}, Size: {preset['size']}px, Pop: {preset['scale_pop']}%)")
 
-    # Resolve persistent Top Hook Banner text if provided
     if not top_hook_banner and beats:
         top_hook_banner = beats[0].get("top_hook_banner") or beats[0].get("banner") or ""
 
-    banner_style = "Style: TopHookBanner,Arial Black,40,&H00FFFFFF,&H00FFFFFF,&H00000000,&HE80B0E14,-1,0,0,0,100,100,1,0,3,22,0,8,45,45,82,1\n"
-    riddle_style = "Style: RiddleCard,Arial Black,42,&H00FFFFFF,&H00FFFFFF,&H00000000,&HCC101018,-1,0,0,0,100,100,2,0,3,16,0,5,30,30,0,1\n"
+    # Clean borderless gold-accent headline badge (replaces clunky opaque black BorderStyle=3 slab)
+    banner_style = "Style: TopHookBanner,Anton,56,&H0000E5FF,&H00FFFFFF,&H00000000,&HB8000000,0,0,0,0,100,100,2,0,1,7,3,8,55,55,88,1\n"
+    riddle_style = "Style: RiddleCard,Anton,46,&H00FFFFFF,&H00FFFFFF,&H00000000,&HCC101018,0,0,0,0,100,100,2,0,1,6,3,5,30,30,0,1\n"
 
+    upcoming_col = preset.get("upcoming", "&H00B8C2D4&")
     header = f"""[Script Info]
 Title: Kinetic Viral Story Subtitles
 ScriptType: v4.00+
-WrapStyle: 0
+WrapStyle: 2
 ScaledBorderAndShadow: yes
 YCbCr Matrix: TV.709
 PlayResX: 1080
@@ -179,7 +203,7 @@ PlayResY: 1920
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-{banner_style}{riddle_style}Style: KineticSub,{preset['font']},{preset['size']},{preset['primary']},{preset['secondary']},{preset['outline_color'] if 'outline_color' in preset else '&H00000000&'},&H90000000,-1,0,0,0,100,100,2,0,1,{preset['outline']},{preset['shadow']},2,60,60,390,1
+{banner_style}{riddle_style}Style: KineticSub,{preset['font']},{preset['size']},{preset['primary']},{preset['secondary']},&H00000000&,&H96000000,0,0,0,0,100,100,3,0,1,{preset['outline']},{preset['shadow']},2,60,60,485,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -189,9 +213,8 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     total_frames = sum(beat.get("duration_in_frames", 348) for beat in beats)
     total_dur_sec = total_frames / fps
 
-    # Persistent Top Hook Banner (Anchored at top of the frame for the entire duration)
     if top_hook_banner:
-        clean_banner = top_hook_banner.strip()
+        clean_banner = top_hook_banner.strip().upper()
         events.append(f"Dialogue: 1,0:00:00.00,{format_ass_time(total_dur_sec)},TopHookBanner,,0,0,0,,{clean_banner}")
         log_print(f"  📌 [Top Hook Banner] Injected persistent header: '{clean_banner}' (0.0s -> {total_dur_sec:.1f}s)")
 
@@ -201,10 +224,9 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     for beat in beats:
         beat_dur = beat.get("duration_in_frames", 348) / fps
         words = beat.get("words", [])
-        chunks = build_subtitle_chunks(words, max_words_per_chunk=2)
+        chunks = build_subtitle_chunks(words, max_words_per_chunk=3, max_chars=16)
         beat["subtitle_chunks"] = chunks
 
-        # Active Word Karaoke Events with -35ms perceptual lead-in lock
         for chunk in chunks:
             chunk_words = chunk["words"]
             for i, target_word in enumerate(chunk_words):
@@ -213,7 +235,9 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 
                 parts = []
                 for j, w in enumerate(chunk_words):
-                    if j == i:
+                    if j < i:
+                        parts.append(rf"{{\c&H00FFFFFF&\bord7}}{w['word']}")
+                    elif j == i:
                         pop_pfx, emo, rst_sfx = get_word_highlight_tags(
                             w["word"],
                             default_highlight=preset["default_highlight"],
@@ -221,8 +245,10 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
                         )
                         parts.append(pop_pfx + w["word"] + emo + rst_sfx)
                     else:
-                        parts.append(w["word"])
-                line_text = " ".join(parts)
+                        parts.append(rf"{{\c{upcoming_col}\bord7}}{w['word']}")
+
+                entry_fx = r"{\fscx93\fscy93\t(0,55,\fscx100\fscy100)}" if i == 0 else ""
+                line_text = entry_fx + " ".join(parts)
                 events.append(f"Dialogue: 2,{format_ass_time(w_start)},{format_ass_time(w_end)},KineticSub,,0,0,0,,{line_text}")
 
             last_w_end = max(0.0, running_time + (chunk_words[-1]["end_frame"] / fps) - visual_preroll_sec * 0.5)

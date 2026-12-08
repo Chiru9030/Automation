@@ -102,7 +102,68 @@ class Gen2UpgradeTests(unittest.TestCase):
         self.assertIn("(2 retries)", report)
         self.assertIn("https://youtube.com/shorts/abc123XYZ", report)
         self.assertIn("Paid tier required (402)", report)
+        self.assertIn("LVL ", report)
+        self.assertIn("Quest ", report)
         self.assertEqual(_humanize_reason("invalid_grant: Token has been expired or revoked"), "YouTube OAuth token expired")
+
+    def test_telegram_dispatch_never_sends_video(self) -> None:
+        from unittest.mock import patch
+        from story_pipeline import telegram_notifier
+        telegram_notifier.RUN_TRACKER.reset()
+        telegram_notifier.RUN_TRACKER.set_topic("Deep sea bioluminescence", 101)
+        telegram_notifier.RUN_TRACKER.set_metrics(33.0, 14.0, "https://youtube.com/shorts/xyz987")
+        with tempfile.TemporaryDirectory() as tmp:
+            dummy_mp4 = pathlib.Path(tmp) / "test.mp4"
+            dummy_mp4.write_bytes(b"0" * 100)
+            with patch.dict("os.environ", {"TELEGRAM_BOT_TOKEN": "tok", "TELEGRAM_CHAT_ID": "chat"}), \
+                 patch.object(telegram_notifier, "send_telegram_video") as mock_vid, \
+                 patch.object(telegram_notifier, "send_telegram_message", return_value=True) as mock_msg:
+                ok = telegram_notifier.send_unified_telegram_dispatch(video_path=dummy_mp4)
+                self.assertTrue(ok)
+                mock_vid.assert_not_called()
+                mock_msg.assert_called_once()
+
+    def test_anton_kinetic_subtitles_and_safe_margin(self) -> None:
+        from story_pipeline.kinetic_subtitle_engine import compile_kinetic_subtitles
+        with tempfile.TemporaryDirectory() as tmp:
+            ass_p = pathlib.Path(tmp) / "subtitles.ass"
+            beats = [
+                {
+                    "duration_in_frames": 90,
+                    "words": [
+                        {"word": "83%", "start_frame": 2, "end_frame": 16},
+                        {"word": "of", "start_frame": 17, "end_frame": 24},
+                        {"word": "Steam", "start_frame": 25, "end_frame": 40},
+                        {"word": "games", "start_frame": 41, "end_frame": 56},
+                        {"word": "vanished", "start_frame": 57, "end_frame": 78},
+                    ],
+                }
+            ]
+            compile_kinetic_subtitles(beats, ass_p, episode_num=10, top_hook_banner="83% VANISHED ON STEAM")
+            txt = ass_p.read_text(encoding="utf-8")
+            self.assertIn("Style: KineticSub,Anton,", txt)
+            self.assertIn(",485,1", txt)
+            self.assertIn("TopHookBanner", txt)
+            self.assertNotIn(r"\r\fscx100", txt)
+
+    def test_auto_heal_repairs_stale_calibration(self) -> None:
+        from story_pipeline import training_pipeline
+        with tempfile.TemporaryDirectory() as tmp:
+            orig_cal = self_trainer.CALIBRATION_FILE
+            orig_rules = self_trainer.LEARNED_RULES_FILE
+            orig_fail = training_pipeline.TRAINING_FAILURES_FILE
+            self_trainer.CALIBRATION_FILE = pathlib.Path(tmp) / "cal.json"
+            self_trainer.LEARNED_RULES_FILE = pathlib.Path(tmp) / "rules.json"
+            training_pipeline.TRAINING_FAILURES_FILE = pathlib.Path(tmp) / "fails.jsonl"
+            try:
+                self_trainer.save_calibration({"primary_gemini_model": "gemini-3.5-flash-lite", "image_retry_delay_seconds": 25})
+                actions = training_pipeline.auto_heal_pipeline_state()
+                self.assertTrue(any("gemini-3.5-flash" in a for a in actions))
+                self.assertEqual(self_trainer.load_calibration()["primary_gemini_model"], "gemini-3.5-flash")
+            finally:
+                self_trainer.CALIBRATION_FILE = orig_cal
+                self_trainer.LEARNED_RULES_FILE = orig_rules
+                training_pipeline.TRAINING_FAILURES_FILE = orig_fail
 
     def test_generate_tokens_normalizes_web_redirect_uris(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

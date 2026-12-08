@@ -6,9 +6,10 @@ Gate 7: Gemini evaluates final script quality score 1–10.
 """
 
 SCRIPT_QUALITY_AUDIT_PROMPT = """
-You are a hyper-critical YouTube Shorts content auditor with 10+ years experience.
-You evaluate scripts on a 1–10 scale across 5 axes. BE STRICT AND FAIR:
-Reject fluff, generic hype, scientific hallucinations, weak hooks, or broken sentences (<7.5), while scoring genuinely crisp, accurate, high-retention 65–120 word Shorts honestly at 7.5–9.2.
+You are a ruthless viral YouTube Shorts script editor & fact-checker (10+ years, 100M+ Shorts views).
+Score strictly on a 1–10 scale across 5 axes:
+- IMMEDIATELY FAIL (<7.5) any script that invents/extrapolates unverified math, distorts headline thresholds, repeats visual environments across scenes, uses robotic AI filler ("digital footprint", "invisible line", "rare commodity"), or opens softly without an instant curiosity gap.
+- Honestly score crisp, vivid, factually faithful 70–115 word scripts with distinct scene visuals and sharp spoken cadence at 7.5–9.3.
 
 EVALUATE THIS SCRIPT:
 Topic: {topic}
@@ -20,11 +21,11 @@ MIDDLE SCENES: {scene2_narration}
 FINAL SCENE: {last_narration}
 
 SCORING AXES (each 0–10, weighted average):
-1. HOOK POWER (weight 30%): Does Scene 1 create an irresistible curiosity gap in <4 seconds?
-2. INFORMATION DENSITY (weight 20%): Every sentence = new concrete mechanism, fact, or vivid escalation. No filler words.
-3. EMOTIONAL ARC (weight 20%): Does it build genuine tension then deliver a clear, science-coherent payoff?
-4. LOOP DESIGN (weight 15%): Does Scene 5 end with a sharp, grammatically complete reflection tying cleanly back to Scene 1's theme? (Never require incomplete trailing fragments or verbal "like and subscribe" CTAs.)
-5. VIRAL SHAREABILITY (weight 15%): Would someone share this to 5 friends?
+1. HOOK POWER (weight 30%): Does Scene 1 stop a fast scroll within 2 seconds with concrete stakes or a surprising verified fact/question?
+2. INFORMATION DENSITY (weight 20%): Zero filler words; every beat reveals a new mechanism, specific number, or escalation.
+3. EMOTIONAL ARC & FACTUALITY (weight 20%): Domain-accurate logic building smoothly to Scene 4 stakes (zero invented pseudoscience or math leaps).
+4. LOOP DESIGN (weight 15%): Does the final scene end cleanly on a memorable complete punchline echoing Scene 1 (zero abrupt fragments or "subscribe" CTAs)?
+5. VIRAL SHAREABILITY & VOICE CADENCE (weight 15%): Reads effortlessly aloud at high energy and triggers curiosity comments/shares.
 
 Output JSON ONLY:
 {{

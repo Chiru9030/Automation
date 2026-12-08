@@ -15,11 +15,68 @@ import traceback
 from pathlib import Path
 from typing import Any
 
-from story_pipeline.self_trainer import learn_from_rejection, load_calibration, save_calibration
+from story_pipeline.self_trainer import (
+    learn_from_rejection,
+    load_calibration,
+    load_learned_rules,
+    save_calibration,
+    save_learned_rules,
+)
 from story_pipeline.structured_log import log_print, log_recoverable_error
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 TRAINING_FAILURES_FILE = BASE_DIR / "story_pipeline" / "training_failures.jsonl"
+
+
+def auto_heal_pipeline_state() -> list[str]:
+    """
+    Runs at startup to inspect recent incident logs, repair stale model calibrations,
+    remove polluted learned rules, and trim oversized failure history automatically.
+    """
+    actions: list[str] = []
+    cal = load_calibration()
+    dirty_cal = False
+
+    stale_models = ("gemini-2.0", "gemini-3.5-flash-lite", "gemini-4-hydrogen", "gemini-3.8-flash")
+    if any(s in str(cal.get("primary_gemini_model", "")).lower() for s in stale_models):
+        cal["primary_gemini_model"] = "gemini-3.5-flash"
+        dirty_cal = True
+        actions.append("Upgraded stale primary_gemini_model -> gemini-3.5-flash")
+
+    if TRAINING_FAILURES_FILE.exists():
+        lines = [l for l in TRAINING_FAILURES_FILE.read_text(encoding="utf-8", errors="ignore").splitlines() if l.strip()]
+        recent = []
+        for l in lines[-12:]:
+            try:
+                recent.append(json.loads(l))
+            except Exception as exc:
+                log_recoverable_error("training_pipeline.parse_failure", exc)
+
+        rate_hits = sum(1 for r in recent if any(k in str(r.get("error_message", "")).lower() for k in ("429", "resource_exhausted", "rate")))
+        if rate_hits >= 2 and int(cal.get("image_retry_delay_seconds", 25)) < 35:
+            cal["image_retry_delay_seconds"] = 35
+            dirty_cal = True
+            actions.append("Raised image_retry_delay_seconds -> 35s after recurring 429")
+
+        g2_hits = sum(1 for r in recent if "gate2" in str(r.get("error_message", "")).lower())
+        if g2_hits >= 2:
+            learn_from_rejection("Auto-Heal Gate2", "strict critic score quality density hallucination")
+            actions.append("Reinforced anti-hallucination/density rule from Gate2 history")
+
+        if len(lines) > 50:
+            TRAINING_FAILURES_FILE.write_text("\n".join(lines[-50:]) + "\n", encoding="utf-8")
+            actions.append(f"Trimmed {TRAINING_FAILURES_FILE.name} to latest 50 entries")
+
+    rules = load_learned_rules()
+    if rules:
+        save_learned_rules(rules)
+
+    if dirty_cal:
+        save_calibration(cal)
+
+    if actions:
+        log_print(f"🛠️ [Self-Heal Startup] Applied {len(actions)} automatic repair(s): {' | '.join(actions)}")
+    return actions
 
 
 def diagnose_root_cause(stage_name: str, error: Exception, payload: dict[str, Any] | None = None) -> tuple[str, dict[str, Any]]:

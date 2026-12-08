@@ -49,7 +49,7 @@ PlayResY: 1920
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: KaraokeWord,Impact,64,&H00FFFFFF,&H0000E6FF,&H00000000,&H90000000,-1,0,0,0,100,100,2,0,1,6,4,2,60,60,420,1
+Style: KaraokeWord,Anton,84,&H00FFFFFF,&H0000E5FF,&H00000000,&H96000000,0,0,0,0,100,100,3,0,1,7,4,2,60,60,485,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -223,10 +223,10 @@ def render_fast_story_video(script_data: dict, out_mp4: Path) -> Path:
     audio_inputs = []
     filter_inputs = []
 
-    # Input 1: Background music (dynamic sidechain ducking under dialogue)
+    # Input 1: Background music (clean dynamic sidechain ducking under dialogue)
     bg_music = PUBLIC_DIR / "audio" / "story_bg.wav"
     audio_inputs.extend(["-i", str(bg_music)])
-    filter_inputs.append("[1:a]volume=0.22[bgm]")
+    filter_inputs.append("[1:a]aresample=48000,volume=0.18[bgm]")
 
     # Inputs 2..N: Scene Voiceovers
     audio_stream_idx = 2
@@ -264,7 +264,7 @@ def render_fast_story_video(script_data: dict, out_mp4: Path) -> Path:
     if ambient_file.exists():
         audio_inputs.extend(["-i", str(ambient_file)])
         label = f"[amb_{audio_stream_idx}]"
-        filter_inputs.append(f"[{audio_stream_idx}:a]stereowiden=delay=18:feedback=0.22:crossfeed=0.2:drymix=0.85,volume=0.20{label}")
+        filter_inputs.append(f"[{audio_stream_idx}:a]aresample=48000,highpass=f=260,stereowiden=delay=18:feedback=0.20:crossfeed=0.18:drymix=0.85,volume=0.09{label}")
         bgm_extra_labels.append(label)
         audio_stream_idx += 1
 
@@ -329,34 +329,35 @@ def render_fast_story_video(script_data: dict, out_mp4: Path) -> Path:
                         break
             accent_running_offset += sc_dur
 
-    # Step 4.3: Broadcast Audio Bus Architecture ([voice_bus] dominant, [ducked_bgm] tucked, [sfx_bus] punchy & un-muffled)
+    # Step 4.3: Broadcast Audio Bus Architecture ([voice_bus] crisp un-stacked, [ducked_bgm] tucked cleanly, [sfx_bus] punchy)
     if voice_mix_labels:
-        filter_inputs.append(f"{''.join(voice_mix_labels)}amix=inputs={len(voice_mix_labels)}:normalize=0:dropout_transition=0,highpass=f=75,equalizer=f=3200:t=q:w=1.2:g=1.8,asplit=2[voice_bus][voice_ctrl]")
+        filter_inputs.append(f"{''.join(voice_mix_labels)}amix=inputs={len(voice_mix_labels)}:normalize=0:dropout_transition=0,aresample=48000,highpass=f=80,asplit=2[voice_bus][voice_ctrl]")
     else:
         filter_inputs.append("aevalsrc=0:d=1,asplit=2[voice_bus][voice_ctrl]")
 
     bgm_tracks = ["[bgm]"] + bgm_extra_labels
     if len(bgm_tracks) > 1:
-        filter_inputs.append(f"{''.join(bgm_tracks)}amix=inputs={len(bgm_tracks)}:normalize=0:dropout_transition=0,volume=0.82[bgm_raw]")
+        filter_inputs.append(f"{''.join(bgm_tracks)}amix=inputs={len(bgm_tracks)}:normalize=0:dropout_transition=0,volume=0.84[bgm_raw]")
     else:
-        filter_inputs.append("[bgm]volume=0.82[bgm_raw]")
+        filter_inputs.append("[bgm]volume=0.84[bgm_raw]")
 
-    filter_inputs.append("[bgm_raw][voice_ctrl]sidechaincompress=threshold=0.025:ratio=12:attack=8:release=260[ducked_bgm]")
+    filter_inputs.append("[bgm_raw][voice_ctrl]sidechaincompress=threshold=0.018:ratio=11:attack=6:release=320[ducked_bgm]")
 
     if sfx_labels:
-        filter_inputs.append(f"{''.join(sfx_labels)}amix=inputs={len(sfx_labels)}:normalize=0:dropout_transition=0,volume=0.88[sfx_bus]")
-        filter_inputs.append("[voice_bus][ducked_bgm][sfx_bus]amix=inputs=3:normalize=0:dropout_transition=0,loudnorm=I=-14:TP=-1.5:LRA=9[aout]")
+        filter_inputs.append(f"{''.join(sfx_labels)}amix=inputs={len(sfx_labels)}:normalize=0:dropout_transition=0,volume=0.85[sfx_bus]")
+        filter_inputs.append("[voice_bus][ducked_bgm][sfx_bus]amix=inputs=3:normalize=0:dropout_transition=0,alimiter=limit=0.92,loudnorm=I=-14:TP=-1.0:LRA=7[aout]")
     else:
-        filter_inputs.append("[voice_bus][ducked_bgm]amix=inputs=2:normalize=0:dropout_transition=0,loudnorm=I=-14:TP=-1.5:LRA=9[aout]")
+        filter_inputs.append("[voice_bus][ducked_bgm]amix=inputs=2:normalize=0:dropout_transition=0,alimiter=limit=0.92,loudnorm=I=-14:TP=-1.0:LRA=7[aout]")
 
     audio_filter_graph = ";".join(filter_inputs)
 
-    # Step 5: Final Composite (Visuals + Subtitles + Audio)
-    log_print("  🚀 Compositing final 1080x1920 video with libass subtitles & audio mix...")
+    # Step 5: Final Composite (Visuals + Subtitles with bundled Anton font + Audio)
+    log_print("  🚀 Compositing final 1080x1920 video with libass Anton subtitles & broadcast audio mix...")
     encoder = "h264_videotoolbox" if os.uname().sysname == "Darwin" else "libx264"
     extra_enc = ["-b:v", "6M"] if encoder == "h264_videotoolbox" else ["-preset", "veryfast", "-crf", "24"]
 
     escaped_ass = str(ass_path.resolve()).replace(":", "\\:")
+    escaped_fonts = str((PUBLIC_DIR / "fonts").resolve()).replace(":", "\\:")
 
     total_sec = min(sum(sc.get("duration_in_frames", 348) for sc in scenes) / 30.0, 58.0)
 
@@ -364,13 +365,14 @@ def render_fast_story_video(script_data: dict, out_mp4: Path) -> Path:
         "ffmpeg", "-y",
         "-i", str(visuals_only),
         *audio_inputs,
-        "-filter_complex", f"[0:v]ass='{escaped_ass}'[vout];{audio_filter_graph}",
+        "-filter_complex", f"[0:v]ass=filename='{escaped_ass}':fontsdir='{escaped_fonts}'[vout];{audio_filter_graph}",
         "-map", "[vout]",
         "-map", "[aout]",
         "-c:v", encoder,
         *extra_enc,
         "-c:a", "aac",
-        "-b:a", "192k",
+        "-b:a", "256k",
+        "-ar", "48000",
         "-t", f"{total_sec:.2f}",
         "-pix_fmt", "yuv420p",
         str(out_mp4),
@@ -384,14 +386,15 @@ def render_fast_story_video(script_data: dict, out_mp4: Path) -> Path:
             "ffmpeg", "-y",
             "-i", str(visuals_only),
             *audio_inputs,
-            "-filter_complex", f"[0:v]ass='{escaped_ass}'[vout];{audio_filter_graph}",
+            "-filter_complex", f"[0:v]ass=filename='{escaped_ass}':fontsdir='{escaped_fonts}'[vout];{audio_filter_graph}",
             "-map", "[vout]",
             "-map", "[aout]",
             "-c:v", "libx264",
             "-preset", "veryfast",
             "-crf", "24",
             "-c:a", "aac",
-            "-b:a", "192k",
+            "-b:a", "256k",
+            "-ar", "48000",
             "-t", f"{total_sec:.2f}",
             "-pix_fmt", "yuv420p",
             str(out_mp4),

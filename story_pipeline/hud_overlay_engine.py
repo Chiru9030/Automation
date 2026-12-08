@@ -50,13 +50,13 @@ def append_hud_and_progress_to_ass(
     theme_idx = episode_num % len(OVERLAY_THEMES)
     chosen_theme = OVERLAY_THEMES[theme_idx]
 
-    # Inject HUD and Theme Styles into ASS header
+    # Inject HUD and Theme Styles using bundled Anton font
     hud_styles = (
-        "Style: HUDTopRight,Arial,28,&H00FFFFFF,&H00000000,&H00000000,&H90000000,-1,0,0,0,100,100,1,0,1,3,2,9,40,40,65,1\n"
-        "Style: BrandBadge,Impact,32,&H0000E6FF,&H00000000,&H00000000,&H90000000,-1,0,0,0,100,100,2,0,1,4,2,7,45,40,60,1\n"
-        "Style: HookBanner,Impact,34,&H00FFFFFF,&H00000000,&H00000000,&HE0000000,-1,0,0,0,100,100,2,0,1,5,2,8,30,30,65,1\n"
-        "Style: ArchiveMark,Arial,24,&H00D0D0D0,&H00000000,&H00000000,&H90000000,-1,0,0,0,100,100,1,0,1,3,2,7,45,40,65,1\n"
-        "Style: ProgressBar,Arial,10,&H0000E6FF,&H0000E6FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,0,0,1,0,0,12,1\n"
+        "Style: HUDTopRight,Anton,28,&H00FFFFFF,&H00000000,&H00000000,&H90000000,0,0,0,0,100,100,1,0,1,3,2,9,40,40,55,1\n"
+        "Style: BrandBadge,Anton,32,&H0000E6FF,&H00000000,&H00000000,&H90000000,0,0,0,0,100,100,2,0,1,4,2,7,45,40,55,1\n"
+        "Style: HookBanner,Anton,36,&H00FFFFFF,&H00000000,&H00000000,&HE0000000,0,0,0,0,100,100,2,0,1,5,2,8,30,30,60,1\n"
+        "Style: ArchiveMark,Anton,24,&H00D0D0D0,&H00000000,&H00000000,&H90000000,0,0,0,0,100,100,1,0,1,3,2,7,45,40,55,1\n"
+        "Style: ProgressBar,Anton,10,&H0000E6FF,&H0000E6FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,0,0,1,0,0,10,1\n"
     )
 
     if "[V4+ Styles]" in text and "HUDTopRight" not in text:

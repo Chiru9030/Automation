@@ -59,6 +59,8 @@ class PipelineRunTracker:
         self.typography_style: str = "Hormozi Punch"
         self.link: str = "N/A"
         self.studio_link: str | None = None
+        self.critic_score: float = 0.0
+        self.video_mix: str = ""
         self.models_used: dict[str, str] = {}
         self.stage_meta: dict[str, dict] = {}
         self.failed_models: list[tuple[str, str]] = []
@@ -120,17 +122,68 @@ class PipelineRunTracker:
     def set_typography(self, typography_style: str):
         self.typography_style = typography_style
 
-    def build_report(self) -> str:
-        esc_topic = html.escape(self.topic or f"Episode #{self.episode_num}")[:68]
-        icon_map = {"SUCCESS": "✅", "QUOTA_EXCEEDED": "⏳", "BLOCKED": "🛑"}
-        status_icon = icon_map.get(self.status, "🚨")
+    def _gamified_header(self) -> tuple[str, str]:
+        """Builds Creator RPG rank, level bar, and upload quest telemetry safely."""
+        try:
+            from story_pipeline.self_trainer import load_calibration, EPISODE_SCORES_FILE
+            from story_pipeline.quota_planner import load_quota_state, YOUTUBE_INSERT_COST
+            import json as _json
 
-        # Short, crisp 1-line-per-stage mobile scorecard (guaranteed to fit Telegram 1024-char sendVideo caption)
+            cal = load_calibration()
+            total_scored = int(cal.get("total_episodes_scored", 0))
+            avg_score = self.critic_score
+            if EPISODE_SCORES_FILE.exists():
+                recent = []
+                for line in EPISODE_SCORES_FILE.read_text(encoding="utf-8", errors="ignore").splitlines()[-10:]:
+                    if line.strip():
+                        recent.append(_json.loads(line))
+                if recent and avg_score <= 0:
+                    avg_score = float(recent[-1].get("llm_score", 0.0))
+
+            xp = total_scored * 120 + (150 if self.status == "SUCCESS" else 25)
+            lvl = max(1, (xp // 300) + 1)
+            pct = int(((xp % 300) / 300.0) * 100)
+            filled = max(1, min(10, round(pct / 10)))
+            bar = "█" * filled + "░" * (10 - filled)
+
+            q = load_quota_state()
+            uploads_today = int(q.get("youtube_uploads_today", 0))
+            max_cap = min(
+                int(q.get("youtube_daily_max_uploads_cap", 10)),
+                int(q.get("youtube_daily_quota_limit", 10000)) // YOUTUBE_INSERT_COST,
+            )
+
+            sc = self.critic_score or avg_score
+            if sc >= 8.5:
+                rank_badge = f"💎 RANK S ({sc:.1f})"
+            elif sc >= 7.5:
+                rank_badge = f"🥇 RANK A ({sc:.1f})"
+            elif sc > 0:
+                rank_badge = f"🥈 RANK B ({sc:.1f})"
+            else:
+                rank_badge = "⚔️ ARENA RUN"
+
+            rpg_line = f"⚡ LVL {lvl} [{bar}] {pct}% • Quest {uploads_today}/{max_cap} Shorts"
+            return rank_badge, rpg_line
+        except Exception as exc:
+            from story_pipeline.structured_log import log_recoverable_error
+            log_recoverable_error("telegram_notifier.gamified_header", exc)
+            return "⚔️ ARENA RUN", "⚡ Daily Shorts Quest Active"
+
+    def build_report(self) -> str:
+        esc_topic = html.escape(self.topic or f"Episode #{self.episode_num}")[:60]
+        badge_map = {"SUCCESS": "🟢 LIVE", "QUOTA_EXCEEDED": "⏳ QUEUED", "AUTH_REQUIRED": "🔑 AUTH NEEDED", "BLOCKED": "🛑 BLOCKED"}
+        status_badge = badge_map.get(self.status, "🚨 CRASHED")
+        rank_badge, rpg_line = self._gamified_header()
+
+        # Crisp 1-line-per-stage arena roster (fit Telegram neatly under 1000 chars)
         stage_lines = []
         total_retries = 0
-        ordered_stages = ["Topic", "Script", "Critic", "Visuals", "Voice", "Video", "Title Variant"]
+        ordered_stages = ["Topic", "Script", "Critic", "Visuals", "Voice", "Video"]
         seen_keys = set()
         for key in ordered_stages + [k for k in self.models_used if k not in ordered_stages]:
+            if key == "Title Variant":
+                continue
             if key in self.models_used and key not in seen_keys:
                 seen_keys.add(key)
                 meta = self.stage_meta.get(key, {})
@@ -138,36 +191,38 @@ class PipelineRunTracker:
                 rt = int(meta.get("retries", 0))
                 total_retries += rt
                 rt_txt = f" ({rt} retry)" if rt == 1 else (f" ({rt} retries)" if rt > 1 else "")
-                m_val = html.escape(str(self.models_used[key])[:34])
-                stage_lines.append(f"• <b>{html.escape(key)}:</b> {badge} {m_val}{rt_txt}")
-        models_block = "\n".join(stage_lines[:7]) or "• Pending"
+                m_val = html.escape(str(self.models_used[key])[:38])
+                stage_lines.append(f"• {html.escape(key)}: {badge} {m_val}{rt_txt}")
+        models_block = "\n".join(stage_lines[:6]) or "• Pending"
 
-        # Clean Failure & Retry summary (no verbose JSON noise)
+        # Compact K.O. / Fallbacks
         fail_items = []
-        for m, r in self.failed_models[:3]:
-            fail_items.append(f"• {html.escape(m)}: {html.escape(r)}")
+        for m, r in self.failed_models[:2]:
+            fail_items.append(f"{html.escape(m)} ({html.escape(r)})")
         for s, r in self.failed_steps[:2]:
-            fail_items.append(f"• {html.escape(s)}: {html.escape(r)}")
-        fail_block = "\n".join(fail_items) if fail_items else "• None (All primary models clean)"
+            fail_items.append(f"{html.escape(s)}: {html.escape(r)}")
+        fail_block = " | ".join(fail_items) if fail_items else "Zero KOs 🏆 Flawless!"
 
-        link_lines = []
         if str(self.link).startswith("http"):
-            link_lines.append(f"▶ <b>Short:</b> {self.link}")
+            link_block = f"▶️ <b>WATCH SHORT:</b> {self.link}"
             if getattr(self, "studio_link", None):
-                link_lines.append(f"🛠 <b>Studio:</b> {self.studio_link}")
+                link_block += f"\n🛠 <b>Studio:</b> {self.studio_link}"
         else:
-            link_lines.append(f"🔗 <b>Status:</b> {html.escape(str(self.link)[:55])}")
+            link_block = f"📍 <b>Publish:</b> {html.escape(str(self.link)[:55])}"
 
-        retry_summary = f" | 🔁 {total_retries} retries" if total_retries else ""
+        mix_txt = f" | {html.escape(self.video_mix)}" if self.video_mix else ""
+        retry_txt = f" | 🔁 {total_retries} retries" if total_retries else ""
         report = (
-            f"🎬 <b>Ep #{self.episode_num} • {status_icon} {self.status}</b> ({self.duration:.1f}s | {self.size_mb:.1f}MB{retry_summary})\n"
-            f"🎯 {esc_topic}\n\n"
-            + "\n".join(link_lines)
-            + "\n\n📊 <b>Models (Primary / Backup)</b>\n"
-            + models_block
-            + "\n\n⚠️ <b>Failed / Fallback Log</b>\n"
-            + fail_block
+            f"🎮 <b>EP #{self.episode_num} • {status_badge}</b> | {rank_badge}\n"
+            f"🔥 {esc_topic}\n"
+            f"{rpg_line}\n\n"
+            f"{link_block}\n\n"
+            f"🕹 <b>ARENA</b> ({self.duration:.1f}s | {self.size_mb:.1f}MB{mix_txt}{retry_txt})\n"
+            f"{models_block}\n\n"
+            f"💀 <b>KOs:</b> {fail_block}"
         )
+        if len(report) > 980:
+            report = report[:975].rstrip() + "…"
         return report
 
 
@@ -326,10 +381,8 @@ def send_telegram_video(
 
 def send_unified_telegram_dispatch(video_path: Path | None = None) -> bool:
     """
-    Delivers EXACTLY 1 Telegram message per run:
-    - If video file exists and execution succeeded: sends the video with the complete structured logging report as caption.
-    - If video upload fails or run failed/blocked: sends the structured report as a single text message.
-    Guarantees no duplicate messages are ever sent.
+    Delivers EXACTLY 1 concise gamified Telegram card per run with direct YouTube Short link.
+    Never attaches/uploads heavy MP4 video files to Telegram.
     """
     global RUN_TRACKER
     if RUN_TRACKER.dispatched:
@@ -350,7 +403,7 @@ def send_unified_telegram_dispatch(video_path: Path | None = None) -> bool:
         buttons = {
             "inline_keyboard": [
                 [{"text": "📺 Watch Short on YouTube", "url": RUN_TRACKER.link}],
-                [{"text": "🎬 Direct Studio Video Manager", "url": studio_url}],
+                [{"text": "🎬 YouTube Studio", "url": studio_url}],
             ]
         }
     elif RUN_TRACKER.status == "QUOTA_EXCEEDED":
@@ -361,21 +414,7 @@ def send_unified_telegram_dispatch(video_path: Path | None = None) -> bool:
             ]
         }
 
-    # 1. Try single dispatch with video + caption
-    if video_path and Path(video_path).exists() and RUN_TRACKER.status in ["SUCCESS", "QUOTA_EXCEEDED", "AUTH_REQUIRED"]:
-        log_print("📱 Sending single unified Telegram video with logging report caption...")
-        success = send_telegram_video(
-            Path(video_path),
-            caption=report,
-            protect_content=True,
-            reply_markup=buttons,
-        )
-        if success:
-            return True
-        log_print("⚠️ Video upload failed or timed out; falling back to single structured text message...")
-
-    # 2. Fallback or non-video dispatch: exactly 1 text message
-    log_print("📱 Sending single unified Telegram text report...")
+    log_print("📱 Sending single gamified Telegram scoreboard (YouTube link only, zero video upload)...")
     return send_telegram_message(report, reply_markup=buttons)
 
 

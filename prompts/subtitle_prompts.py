@@ -10,41 +10,41 @@ ASS_STYLES = {
     "hormozi_highlight": {
         "Name": "Default",
         "Fontname": "Anton",
-        "Fontsize": 90,
+        "Fontsize": 86,
         "PrimaryColour": "&H00FFFFFF",   # White
-        "SecondaryColour": "&H00FFD700", # Gold highlight (active word)
+        "SecondaryColour": "&H0000E5FF", # Electric Gold highlight
         "OutlineColour": "&H00000000",
-        "BackColour": "&H80000000",
-        "Bold": 1, "Italic": 0, "Underline": 0,
-        "Alignment": 2,  # Bottom center
-        "MarginL": 60, "MarginR": 60, "MarginV": 220,
-        "Outline": 3, "Shadow": 2,
+        "BackColour": "&H96000000",
+        "Bold": 0, "Italic": 0, "Underline": 0,
+        "Alignment": 2,
+        "MarginL": 60, "MarginR": 60, "MarginV": 485,
+        "Outline": 7, "Shadow": 4,
     },
     "modern_minimalist": {
         "Name": "Default",
-        "Fontname": "Montserrat",
-        "Fontsize": 80,
+        "Fontname": "Anton",
+        "Fontsize": 84,
         "PrimaryColour": "&H00FFFFFF",
-        "SecondaryColour": "&H0000FFFF",  # Cyan highlight
+        "SecondaryColour": "&H00FFE600",  # Cyan highlight
         "OutlineColour": "&H00000000",
-        "BackColour": "&HA0000000",
-        "Bold": 1, "Italic": 0, "Underline": 0,
+        "BackColour": "&H96000000",
+        "Bold": 0, "Italic": 0, "Underline": 0,
         "Alignment": 2,
-        "MarginL": 70, "MarginR": 70, "MarginV": 200,
-        "Outline": 3, "Shadow": 2,
+        "MarginL": 60, "MarginR": 60, "MarginV": 485,
+        "Outline": 7, "Shadow": 4,
     },
     "bold_impact": {
         "Name": "Default",
-        "Fontname": "Impact",
-        "Fontsize": 95,
+        "Fontname": "Anton",
+        "Fontsize": 88,
         "PrimaryColour": "&H00FFFFFF",
-        "SecondaryColour": "&H00FF4444",  # Red highlight
+        "SecondaryColour": "&H0066FF55",  # Neon mint highlight
         "OutlineColour": "&H00000000",
-        "BackColour": "&H90000000",
-        "Bold": 1, "Italic": 0, "Underline": 0,
+        "BackColour": "&H96000000",
+        "Bold": 0, "Italic": 0, "Underline": 0,
         "Alignment": 2,
-        "MarginL": 50, "MarginR": 50, "MarginV": 230,
-        "Outline": 4, "Shadow": 3,
+        "MarginL": 55, "MarginR": 55, "MarginV": 485,
+        "Outline": 7, "Shadow": 4,
     }
 }
 

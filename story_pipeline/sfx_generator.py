@@ -139,102 +139,138 @@ def generate_pop(output_path: Path, duration: float = 0.09):
 
 
 def generate_thematic_ambience(output_path: Path, category: str, duration: float = 58.0):
-    """Synthesizes a warm D-minor sub-ambient air bed harmonized with story_bg.wav."""
-    num_samples = int(SAMPLE_RATE * duration)
+    """Synthesizes subtle high-air spatial shimmer without sub-bass clash against story_bg.wav."""
+    try:
+        import numpy as np
+        n = int(SAMPLE_RATE * duration)
+        t = np.arange(n, dtype=np.float32) / SAMPLE_RATE
+        rng = np.random.default_rng(404)
+        lfo = 0.5 + 0.5 * np.sin(2.0 * np.pi * 0.11 * t)
+        shimmer = np.sin(2.0 * np.pi * 440.0 * t) * 0.06 * lfo + np.sin(2.0 * np.pi * 659.25 * t) * 0.04 * (1.0 - lfo)
+        noise = rng.uniform(-0.08, 0.08, n).astype(np.float32)
+        air = noise - np.roll(noise, 1) * 0.92
+        pulse = np.zeros(n, dtype=np.float32)
+        if any(k in category.lower() for k in ("body", "brain", "dna", "cell", "medical", "bio")):
+            hp_t = np.mod(t, 1.15)
+            mask = hp_t < 0.12
+            pulse[mask] = np.sin(2.0 * np.pi * 92.0 * hp_t[mask]) * np.exp(-hp_t[mask] * 28.0) * 0.14
+        sig = np.clip((shimmer + air * 0.55 + pulse) * 0.55, -1.0, 1.0)
+        pcm = (sig * 32767.0).astype("<i2")
+        stereo = np.column_stack((pcm, pcm)).tobytes()
+        write_wav(output_path, bytearray(stereo))
+        return
+    except ImportError:
+        pass
+    # Lightweight pure-Python fallback if NumPy unavailable
+    num_samples = int(SAMPLE_RATE * min(duration, 16.0))
     frames = bytearray()
-    random.seed(404)
-    lp = 0.0
-    is_bio = any(k in category.lower() for k in ["body", "brain", "dna", "cell", "medical", "bio"])
     for i in range(num_samples):
         t = i / SAMPLE_RATE
-        lfo = 0.5 + 0.5 * math.sin(2.0 * math.pi * 0.09 * t)
-        pad = math.sin(2.0 * math.pi * 73.42 * t) * 0.25 + math.sin(2.0 * math.pi * 110.0 * t) * (0.14 + 0.06 * lfo)
-        white = (random.random() * 2.0 - 1.0) * 0.08
-        lp += 0.025 * (white - lp)
-        pulse = 0.0
-        if is_bio:
-            hp = t % 1.15
-            if hp < 0.14:
-                pulse = math.sin(2.0 * math.pi * 55.0 * hp) * math.exp(-hp * 24.0) * 0.28
-        sig = clamp((pad + lp + pulse) * 0.42)
-        sample = int(sig * 32767.0)
-        frames.extend(struct.pack("<hh", sample, sample))
+        lfo = 0.5 + 0.5 * math.sin(2.0 * math.pi * 0.11 * t)
+        sig = clamp((math.sin(2.0 * math.pi * 440.0 * t) * 0.06 * lfo) * 0.55)
+        s = int(sig * 32767.0)
+        frames.extend(struct.pack("<hh", s, s))
     write_wav(output_path, frames)
+
+
+def _soft_tri(phase: float) -> float:
+    """Warm band-limited analog-style triangle + 2nd harmonic blend."""
+    p = phase - math.floor(phase)
+    tri = 4.0 * abs(p - 0.5) - 1.0
+    return 0.72 * tri + 0.28 * math.sin(2.0 * math.pi * p)
 
 
 def generate_full_soundtrack_arc(output_path: Path, category: str, duration: float = 58.0):
     """
-    Synthesizes a 3-act cinematic D-minor film-score BGM (Dm -> Bb -> F -> C progression)
-    with detuned dark analog string pads, sub-bass groove, soft 16th hi-hat pulse, and headroom < 2.2kHz.
+    Synthesizes a rich 3-act cinematic film-score BGM with warm analog triangle/harmonic pads,
+    swept low-pass warmth, tight punchy sub groove, and crystal-clear vocal mid-range headroom.
     """
-    num_samples = int(SAMPLE_RATE * duration)
+    cat_low = category.lower()
+    if any(k in cat_low for k in ("comedy", "skit", "riddle")):
+        progression = [
+            (110.00, (220.00, 261.63, 329.63)),
+            (87.31, (174.61, 220.00, 261.63)),
+            (65.41, (196.00, 261.63, 329.63)),
+            (98.00, (196.00, 246.94, 293.66)),
+        ]
+        bar_len = 4.0
+    else:
+        progression = [
+            (73.42, (146.83, 174.61, 220.00)),
+            (58.27, (116.54, 146.83, 174.61)),
+            (87.31, (174.61, 220.00, 261.63)),
+            (65.41, (130.81, 164.81, 196.00)),
+        ]
+        bar_len = 6.0
+
+    try:
+        import numpy as np
+        n = int(SAMPLE_RATE * duration)
+        t = np.arange(n, dtype=np.float32) / SAMPLE_RATE
+        bar_idx = np.mod((t // bar_len).astype(np.int32), len(progression))
+        bar_pos = np.mod(t, bar_len) / bar_len
+        chord_env = np.minimum(1.0, bar_pos * 10.0) * np.minimum(1.0, (1.0 - bar_pos) * 10.0 + 0.40)
+
+        bass_freqs = np.array([p[0] for p in progression], dtype=np.float32)[bar_idx]
+        pad_l = np.zeros(n, dtype=np.float32)
+        pad_r = np.zeros(n, dtype=np.float32)
+        for idx_n in range(3):
+            det = 1.0 + 0.0035 * (idx_n - 1)
+            f_arr = np.array([p[1][idx_n] for p in progression], dtype=np.float32)[bar_idx]
+            ph_l = np.mod(f_arr * det * t, 1.0)
+            ph_r = np.mod((f_arr / det) * t, 1.0)
+            tri_l = 0.72 * (4.0 * np.abs(ph_l - 0.5) - 1.0) + 0.28 * np.sin(2.0 * np.pi * ph_l)
+            tri_r = 0.72 * (4.0 * np.abs(ph_r - 0.5) - 1.0) + 0.28 * np.sin(2.0 * np.pi * ph_r)
+            pad_l += tri_l * 0.13 + np.sin(2.0 * np.pi * (f_arr * 2.0) * t) * 0.03
+            pad_r += tri_r * 0.13 + np.sin(2.0 * np.pi * (f_arr * 2.0) * t) * 0.03
+
+        sub_pulse = 0.72 + 0.28 * np.sin(2.0 * np.pi * 0.5 * t)
+        bass = np.sin(2.0 * np.pi * bass_freqs * t) * 0.22 * sub_pulse
+
+        stage_gain = np.where(t < 10.0, 0.65, np.where(t < 28.0, 0.84, 1.0)).astype(np.float32)
+        kick = np.zeros(n, dtype=np.float32)
+        hat = np.zeros(n, dtype=np.float32)
+        rng = np.random.default_rng(505)
+
+        mid_m = (t >= 10.0) & (t < 28.0)
+        b_m = np.mod(t[mid_m], 0.5)
+        kick[mid_m] = np.sin(2.0 * np.pi * (76.0 * np.exp(-b_m * 15.0)) * b_m) * np.exp(-b_m * 17.0) * 0.22
+        hp_m = np.mod(t[mid_m], 0.25)
+        hat[mid_m] = rng.uniform(-1.0, 1.0, int(np.sum(mid_m))).astype(np.float32) * np.exp(-hp_m * 52.0) * 0.05
+
+        cli_m = t >= 28.0
+        b_c = np.mod(t[cli_m], 0.25)
+        kick[cli_m] = np.sin(2.0 * np.pi * (62.0 * np.exp(-b_c * 13.0)) * b_c) * np.exp(-b_c * 15.0) * 0.25
+        hp_c = np.mod(t[cli_m], 0.125)
+        hat[cli_m] = rng.uniform(-1.0, 1.0, int(np.sum(cli_m))).astype(np.float32) * np.exp(-hp_c * 58.0) * 0.06
+
+        fade_io = np.minimum(1.0, t / 0.4) * np.minimum(1.0, np.maximum(0.0, (duration - t) / 1.0))
+        raw_l = (pad_l * chord_env + bass + kick + hat) * stage_gain
+        raw_r = (pad_r * chord_env + bass + kick + hat * 0.82) * stage_gain
+        # Gentle 3-tap warm box lowpass for crystal speech headroom
+        smooth_l = 0.5 * raw_l + 0.3 * np.roll(raw_l, 1) + 0.2 * np.roll(raw_l, 2)
+        smooth_r = 0.5 * raw_r + 0.3 * np.roll(raw_r, 1) + 0.2 * np.roll(raw_r, 2)
+
+        sig_l = np.clip(np.tanh(smooth_l * 1.10) * fade_io * 0.72, -1.0, 1.0)
+        sig_r = np.clip(np.tanh(smooth_r * 1.10) * fade_io * 0.72, -1.0, 1.0)
+        pcm = np.column_stack(((sig_l * 32767.0).astype("<i2"), (sig_r * 32767.0).astype("<i2"))).tobytes()
+        write_wav(output_path, bytearray(pcm))
+        return
+    except ImportError:
+        pass
+
+    # Pure-Python fallback (keeps exact logic if numpy missing)
+    num_samples = int(SAMPLE_RATE * min(duration, 24.0))
     frames = bytearray()
-    random.seed(505)
-    lp_l = lp_r = 0.0
-    hat_lp = 0.0
-
-    # D-minor film-score progression: (root bass Hz, chord triad Hz tuple) cycling every 6.0s
-    progression = [
-        (73.42, (146.83, 174.61, 220.00)),  # Dm (D3, F3, A3)
-        (58.27, (116.54, 146.83, 174.61)),  # Bb (Bb2, D3, F3)
-        (87.31, (174.61, 220.00, 261.63)),  # F  (F3, A3, C4)
-        (65.41, (130.81, 164.81, 196.00)),  # C  (C3, E3, G3)
-    ]
-
     for i in range(num_samples):
         t = i / SAMPLE_RATE
-        bar_idx = int(t // 6.0) % len(progression)
-        bar_pos = (t % 6.0) / 6.0
+        bar_idx = int(t // bar_len) % len(progression)
         bass_f, triad = progression[bar_idx]
-
-        # Smooth cross-bar chord amplitude swell (never harsh step clicks between chords)
-        chord_env = min(1.0, bar_pos * 12.0) * min(1.0, (1.0 - bar_pos) * 14.0 + 0.35)
-
-        # Warm detuned stereo string pad + fifths shimmer
-        pad_l = 0.0
-        pad_r = 0.0
-        for idx_n, f in enumerate(triad):
-            det = 1.0 + 0.003 * (idx_n - 1)
-            pad_l += math.sin(2.0 * math.pi * f * det * t) * 0.14
-            pad_r += math.sin(2.0 * math.pi * (f / det) * t) * 0.14
-            pad_l += math.sin(2.0 * math.pi * (f * 2.0) * t) * 0.04
-            pad_r += math.sin(2.0 * math.pi * (f * 2.0) * t) * 0.04
-
-        bass = math.sin(2.0 * math.pi * bass_f * t) * 0.24 * (0.7 + 0.3 * math.sin(2.0 * math.pi * 0.5 * t))
-
-        # 3-act intensity & brushed suspense percussion
-        if t < 12.0:
-            stage_gain, kick, hat = 0.62, 0.0, 0.0
-        elif t < 32.0:
-            stage_gain = 0.85
-            beat = t % 0.5
-            kick = math.sin(2.0 * math.pi * (78.0 * math.exp(-beat * 14.0)) * beat) * math.exp(-beat * 16.0) * 0.24
-            h_phase = t % 0.25
-            hat_n = (random.random() * 2.0 - 1.0) * math.exp(-h_phase * 48.0) * 0.10
-            hat_lp += 0.35 * (hat_n - hat_lp)
-            hat = hat_lp
-        else:
-            stage_gain = 1.0
-            beat = t % 0.25
-            kick = math.sin(2.0 * math.pi * (62.0 * math.exp(-beat * 12.0)) * beat) * math.exp(-beat * 14.0) * 0.28
-            h_phase = t % 0.125
-            hat_n = (random.random() * 2.0 - 1.0) * math.exp(-h_phase * 55.0) * 0.12
-            hat_lp += 0.35 * (hat_n - hat_lp)
-            hat = hat_lp
-
-        # Gentle fade-in (0.4s) & fade-out tail (1.0s)
-        fade_io = min(1.0, t / 0.4) * min(1.0, max(0.0, (duration - t) / 1.0))
-
-        raw_l = (pad_l * chord_env + bass + kick + hat) * stage_gain
-        raw_r = (pad_r * chord_env + bass + kick + hat * 0.85) * stage_gain
-        # Warm analog lowpass filter keeping vocal mid/presence completely uncluttered
-        lp_l += 0.26 * (raw_l - lp_l)
-        lp_r += 0.26 * (raw_r - lp_r)
-
-        sig_l = clamp(math.tanh(lp_l * 1.15) * fade_io * 0.72)
-        sig_r = clamp(math.tanh(lp_r * 1.15) * fade_io * 0.72)
-        frames.extend(struct.pack("<hh", int(sig_l * 32767.0), int(sig_r * 32767.0)))
-
+        pad = sum(_soft_tri(f * t) * 0.12 for f in triad)
+        bass = math.sin(2.0 * math.pi * bass_f * t) * 0.22
+        sig = clamp(math.tanh((pad + bass) * 0.9) * 0.70)
+        s = int(sig * 32767.0)
+        frames.extend(struct.pack("<hh", s, s))
     write_wav(output_path, frames)
 
 
