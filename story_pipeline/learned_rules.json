@@ -6,8 +6,8 @@
     "Tighten phrasing: keep total spoken words <= 118 to guarantee <55s duration.",
     "Ensure natural punctuation without ellipsis pauses so edge-tts emits clean word boundaries.",
     "Every video_prompt must specify natural camera movement and grounded physical motion matching the actual scene image.",
-    "Open Scene 1 with an immediate stakes-first discovery, paradox, or tension fact under 18 words (no slow throat-clearing).",
-    "Never extrapolate or invent unverified statistics or domain-alien disasters; cite ONLY exact facts from the headline."
+    "Never extrapolate or invent unverified statistics or domain-alien disasters; cite ONLY exact facts from the headline.",
+    "Open Scene 1 with an immediate stakes-first discovery, paradox, or tension fact under 18 words (no slow throat-clearing)."
   ],
   "winning_patterns": [
     "Rotate scroll-stopping hooks: startling real discovery, hidden design flaw, counter-intuitive body/history fact, or extreme physics paradox.",
@@ -21,6 +21,11 @@
     },
     {
       "episode": 74,
+      "topic": "China's Tianwen-2 spacecraft collects physical samples from Earth's quasi-moon Kamo'oalewa",
+      "score": 8.05
+    },
+    {
+      "episode": 74,
       "topic": "China's Spacecraft just grabbed a piece of Earth's secret second moon",
       "score": 8.0
     },
@@ -30,5 +35,5 @@
       "score": 8.0
     }
   ],
-  "updated_utc": "2026-12-09T09:50:08.394525+00:00"
+  "updated_utc": "2026-12-09T09:59:12.316954+00:00"
 }
