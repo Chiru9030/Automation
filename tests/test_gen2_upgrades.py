@@ -217,6 +217,19 @@ class Gen2UpgradeTests(unittest.TestCase):
         self.assertFalse(_is_clean_broll_title("file:occupy wall street protest march.webm"))
         self.assertTrue(_is_clean_broll_title("file:time-lapse milky way observatory telescope.webm"))
 
+    def test_save_and_validate_rejects_post_crop_static_clip(self) -> None:
+        from unittest import mock
+        from story_pipeline import text_to_video_engine as t2v
+        with tempfile.TemporaryDirectory() as tmp:
+            raw = pathlib.Path(tmp) / "raw.mp4"
+            out = pathlib.Path(tmp) / "out.mp4"
+            raw.write_bytes(b"0" * 60_000)
+            out.write_bytes(b"0" * 60_000)
+            with mock.patch.object(t2v, "_verify_ai_motion", side_effect=[True, False]), \
+                 mock.patch.object(t2v, "_normalize_and_extend_to_duration", return_value=True):
+                self.assertFalse(t2v._save_and_validate_ai_clip(raw, out, 6.0, "NASA"))
+                self.assertFalse(out.exists())
+
 
 if __name__ == "__main__":
     unittest.main()

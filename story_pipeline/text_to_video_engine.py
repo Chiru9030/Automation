@@ -156,10 +156,11 @@ def _verify_ai_motion(video_path: Path, min_diff: float = 3.0) -> bool:
     tmp_dir = video_path.parent / f"_motion_chk_{os.getpid()}"
     tmp_dir.mkdir(parents=True, exist_ok=True)
     try:
+        step_fps = 4.0 / max(dur, 1.0)
         subprocess.run(
             [
                 "ffmpeg", "-y", "-i", str(video_path),
-                "-vf", "fps=1", "-frames:v", "4",
+                "-vf", f"fps={step_fps:.3f}", "-frames:v", "4",
                 str(tmp_dir / "f%02d.jpg"),
             ],
             check=True,
@@ -292,12 +293,17 @@ def _normalize_and_extend_to_duration(input_path: Path, output_path: Path, targe
 def _save_and_validate_ai_clip(raw_clip: Path, output_path: Path, target_duration: float, tag: str) -> bool:
     if not raw_clip.exists():
         return False
-    if not _verify_ai_motion(raw_clip, min_diff=3.0):
+    if not _verify_ai_motion(raw_clip, min_diff=2.5):
         return False
     ok = _normalize_and_extend_to_duration(raw_clip, output_path, target_duration)
-    if ok:
-        log_print(f"  ✅ [VideoEngine] {tag} certified clip saved ({target_duration:.2f}s): {output_path.name}")
-    return ok
+    if not ok:
+        output_path.unlink(missing_ok=True)
+        return False
+    if not _verify_ai_motion(output_path, min_diff=3.8):
+        output_path.unlink(missing_ok=True)
+        return False
+    log_print(f"  ✅ [VideoEngine] {tag} certified clip saved ({target_duration:.2f}s): {output_path.name}")
+    return True
 
 
 # ─── TIER 1: GOOGLE VEO 2 / 3.1 (I2V / T2V) ──────────────────────────────────
