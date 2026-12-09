@@ -1,3 +1,37 @@
 {
-  "queue": []
+  "queue": [
+    {
+      "episode_num": 74,
+      "chapter_id": "dynamic::The Fortune 500 giant that collapsed into Nvidia's shadow::Ep74",
+      "title": "Inside: The Fortune 500 giant that collapsed into Nvidia's shadow (Ep 74) #shorts",
+      "description": "The Fortune 500 giant that collapsed into Nvidia's shadow\n\nEpisode 74 \u2022 Dynamic Viral Curiosity Universe\n\n\u23f1\ufe0f CHAPTERS:\n0:00 Opening Hook\n0:07 Beneath the Surface\n0:13 The Turning Point\n0:20 High-Stakes Impact\n0:28 Climax & Loop\n\nIn 2005, a quiet graphics company silently stole the exact S&P 500 slot left empty by Enron? Enron collapsed after hiding billions in fake paper wealth through accounting tricks and phantom energy trades. Index managers needed a real asset company to fill the void, selecting Nvidia for its physical microchips. Instead of trading imaginary watts, this replacement company began manufacturing the physical engines modern artificial intelligence relies on daily. America's biggest financial fraud died, so the hardware driving global intelligence could take its exact place on the stock market.\n\n\ud83d\udd04 Loop Secret: Watch closely as the loop connects!\n\n#nvidia #enron #history #business #tech\n\nSubscribe for new mind-bending episodes every day!",
+      "tags": [
+        "nvidia",
+        "enron",
+        "sp500",
+        "history",
+        "business",
+        "tech",
+        "mind blowing science",
+        "unsolved mysteries",
+        "crazy facts",
+        "hypothetical scenario",
+        "bizarre phenomena",
+        "shorts",
+        "viral",
+        "facts",
+        "whatif",
+        "animation",
+        "science",
+        "story"
+      ],
+      "pinned_comment": "Did you know Nvidia replaced Enron on the S&P 500 back in 2005?",
+      "video_path": "/home/runner/work/Automation/Automation/video-app/out/story_episode_74.mp4",
+      "thumbnail_path": "/home/runner/work/Automation/Automation/video-app/out/thumbnail_episode_74_C.jpg",
+      "duration": 36.666667,
+      "size_mb": 10.91,
+      "enqueued_at": "2026-12-09T09:37:38.807781+00:00",
+      "status": "PENDING_QUOTA_RESET"
+    }
+  ]
 }
