@@ -37,11 +37,19 @@ except ImportError:
 class AuditFailure(Exception):
     """Raised when a strict quality gate rejects an artifact."""
 
-    def __init__(self, gate: str, reason: str, score: float = 0.0, suggestion: str = ""):
+    def __init__(
+        self,
+        gate: str,
+        reason: str,
+        score: float = 0.0,
+        suggestion: str = "",
+        failed_beats: list[int] | None = None,
+    ):
         self.gate = gate
         self.reason = reason
         self.score = score
         self.suggestion = suggestion
+        self.failed_beats = list(failed_beats or [])
         super().__init__(f"[{gate}] {reason}")
 
 
@@ -198,6 +206,44 @@ def gate2_llm_quality(script: dict, min_score: float | None = None) -> dict[str,
     return {"score": score, "provider": provider, "details": data}
 
 
+def _extract_failed_beats_from_vision(
+    v_res: dict[str, Any],
+    reason: str,
+    batch_idxs: list[int],
+    scenes: list[dict],
+) -> list[int]:
+    """Maps 1-based image indices reported by Gate3-Vision back to episode beat numbers."""
+    positions: set[int] = set()
+    raw_failed = v_res.get("failed_images")
+    if isinstance(raw_failed, list):
+        for item in raw_failed:
+            if isinstance(item, int) or (isinstance(item, str) and item.strip().isdigit()):
+                positions.add(int(item))
+
+    for a_str, b_str in re.findall(r"images?\s+(\d+)\s*[-–to]+\s*(\d+)", reason or "", flags=re.IGNORECASE):
+        lo, hi = int(a_str), int(b_str)
+        if lo <= hi:
+            positions.update(range(lo, hi + 1))
+
+    for idx_str in re.findall(r"images?\s+(\d+)", reason or "", flags=re.IGNORECASE):
+        positions.add(int(idx_str))
+
+    failed_beats: list[int] = []
+    for pos in sorted(positions):
+        if 1 <= pos <= len(batch_idxs):
+            sc_i = batch_idxs[pos - 1]
+            bn = int(scenes[sc_i].get("beat_number", scenes[sc_i].get("scene_number", sc_i + 1)))
+            if bn not in failed_beats:
+                failed_beats.append(bn)
+
+    if not failed_beats:
+        for sc_i in batch_idxs:
+            bn = int(scenes[sc_i].get("beat_number", scenes[sc_i].get("scene_number", sc_i + 1)))
+            if bn not in failed_beats:
+                failed_beats.append(bn)
+    return failed_beats
+
+
 # ─── GATE 3: VISUAL IMAGE ASSETS + MULTIMODAL VISION CHECK ────────────────────
 def gate3_image_assets(images_map: dict, scenes: list, run_vision_audit: bool = True) -> bool:
     if not PIL_AVAILABLE:
@@ -254,23 +300,39 @@ def gate3_image_assets(images_map: dict, scenes: list, run_vision_audit: bool = 
                 "of the EXACT objects visible inside that image (do NOT invent people or faces absent from the photo!). "
                 "Output JSON ONLY: "
                 '{"coherent": true/false, "subject_match": true/false, "watermark_free": true/false, "has_text_poster": true/false, '
-                '"score": 0-10, "verdict": "PASS"|"FAIL", "issue": "null or reason", "i2v_motions": ["..."]}'
+                '"score": 0-10, "verdict": "PASS"|"FAIL", "issue": "null or reason", "failed_images": [1-based mismatched indices], "i2v_motions": ["..."]}'
             )
             v_res, v_prov = route_vision_json_audit(batch_paths, v_prompt)
-            if v_res:
+            if not v_res:
                 log_print(
-                    f"  👁️ [Gate3-Vision ({v_prov})] batch={len(batch_paths)} verdict={v_res.get('verdict')} "
-                    f"score={v_res.get('score')} watermark_free={v_res.get('watermark_free')}"
+                    f"  ⚠️ [Gate3-Vision] Vision APIs timed out/unavailable ({v_prov}) for batch of "
+                    f"{len(batch_paths)} images — soft-passing batch so pipeline continues."
                 )
-                is_poster = bool(v_res.get("has_text_poster", False))
-                is_mismatch = v_res.get("subject_match") is False or v_res.get("coherent") is False
-                if str(v_res.get("verdict", "")).upper() == "FAIL" or float(v_res.get("score", 8)) < 5.5 or is_poster or is_mismatch:
-                    reason = v_res.get("issue") or ("Flat text/typography poster detected" if is_poster else "Visual subject mismatch")
-                    raise AuditFailure("Gate3-Vision", f"Multimodal visual check rejected frames: {reason}")
-                motions = v_res.get("i2v_motions") or []
-                for pos, sc_idx in enumerate(batch_idxs):
-                    if pos < len(motions) and isinstance(motions[pos], str) and len(motions[pos].strip()) >= 10:
-                        scenes[sc_idx]["i2v_motion_prompt"] = motions[pos].strip()
+                try:
+                    from story_pipeline.telegram_notifier import RUN_TRACKER
+                    RUN_TRACKER.record_model_failure("Gate3-Vision", f"Soft-passed ({v_prov})")
+                except Exception as _exc:
+                    log_recoverable_error("strict_auditor_v2.gate3_soft_pass_tracker", _exc)
+                continue
+
+            log_print(
+                f"  👁️ [Gate3-Vision ({v_prov})] batch={len(batch_paths)} verdict={v_res.get('verdict')} "
+                f"score={v_res.get('score')} watermark_free={v_res.get('watermark_free')}"
+            )
+            is_poster = bool(v_res.get("has_text_poster", False))
+            is_mismatch = v_res.get("subject_match") is False or v_res.get("coherent") is False
+            if str(v_res.get("verdict", "")).upper() == "FAIL" or float(v_res.get("score", 8)) < 5.5 or is_poster or is_mismatch:
+                reason = v_res.get("issue") or ("Flat text/typography poster detected" if is_poster else "Visual subject mismatch")
+                failed_beats = _extract_failed_beats_from_vision(v_res, str(reason), batch_idxs, scenes)
+                raise AuditFailure(
+                    "Gate3-Vision",
+                    f"Multimodal visual check rejected frames: {reason}",
+                    failed_beats=failed_beats,
+                )
+            motions = v_res.get("i2v_motions") or []
+            for pos, sc_idx in enumerate(batch_idxs):
+                if pos < len(motions) and isinstance(motions[pos], str) and len(motions[pos].strip()) >= 10:
+                    scenes[sc_idx]["i2v_motion_prompt"] = motions[pos].strip()
 
     log_print(f"  ✅ [Gate3-Images] PASS — All {len(audited_paths)} images certified sharp & watermark-clean.")
     return True
@@ -301,7 +363,10 @@ def audit_broll_frame_vision(
     )
     v_res, v_prov = route_vision_json_audit([frame_path], v_prompt)
     if not v_res:
-        return True, "Vision unavailable (skipped)"
+        log_print(
+            f"  ⚠️ [Gate3-Vision B-Roll] Vision APIs timed out/unavailable ({v_prov}) for {source_tag} — soft-passing frame."
+        )
+        return True, f"Vision unavailable ({v_prov})"
 
     verdict = str(v_res.get("verdict", "PASS")).upper()
     score = float(v_res.get("score", 8))

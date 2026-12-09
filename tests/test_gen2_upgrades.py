@@ -639,6 +639,255 @@ class Gen2UpgradeTests(unittest.TestCase):
                 self.assertFalse(t2v._save_and_validate_ai_clip(raw, out, 6.0, "NASA"))
                 self.assertFalse(out.exists())
 
+    def test_gate3_vision_routes_gemini_504_to_nvidia_vl(self) -> None:
+        import io
+        import os
+        import types as pytypes
+        from unittest import mock
+        from story_pipeline import llm_router
+
+        with tempfile.TemporaryDirectory() as tmp:
+            img_p = pathlib.Path(tmp) / "scene1.jpg"
+            img_p.write_bytes(b"x" * 15_000)
+
+            captured_payloads: list[dict] = []
+
+            class _FakeResp:
+                def __init__(self, body: str):
+                    self._body = body.encode("utf-8")
+
+                def read(self) -> bytes:
+                    return self._body
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *args):
+                    return False
+
+            def _fake_urlopen(req, timeout=28, context=None):
+                captured_payloads.append(json.loads(req.data.decode("utf-8")))
+                return _FakeResp(json.dumps({
+                    "choices": [{"message": {"content": json.dumps({
+                        "coherent": True,
+                        "subject_match": True,
+                        "watermark_free": True,
+                        "has_text_poster": False,
+                        "score": 8.8,
+                        "verdict": "PASS",
+                        "i2v_motions": ["Subtle camera push over metallic spacecraft silhouette."],
+                    })}}]
+                }))
+
+            class _FakeModels:
+                def generate_content(self, **kwargs):
+                    raise RuntimeError("504 DEADLINE_EXCEEDED: Gemini timed out")
+
+            class _FakeClient:
+                def __init__(self, **kwargs):
+                    self.models = _FakeModels()
+
+            fake_genai = pytypes.ModuleType("google.genai")
+            fake_genai.Client = _FakeClient
+            fake_types = pytypes.ModuleType("google.genai.types")
+            fake_types.HttpOptions = lambda **kw: kw
+            fake_types.Part = pytypes.SimpleNamespace(from_bytes=lambda **kw: kw)
+            fake_types.GenerateContentConfig = lambda **kw: kw
+            fake_genai.types = fake_types
+            fake_google = pytypes.ModuleType("google")
+            fake_google.genai = fake_genai
+
+            orig_circuit = dict(llm_router._LLM_CIRCUIT)
+            orig_timeouts = dict(llm_router._TIMEOUT_COUNTS)
+            llm_router._LLM_CIRCUIT.clear()
+            llm_router._TIMEOUT_COUNTS.clear()
+            try:
+                with mock.patch.dict(os.environ, {"GEMINI_API_KEY": "gem-test", "NVIDIA_API_KEY": "nvapi-test"}, clear=False), \
+                     mock.patch.dict("sys.modules", {"google": fake_google, "google.genai": fake_genai, "google.genai.types": fake_types}), \
+                     mock.patch("urllib.request.urlopen", side_effect=_fake_urlopen):
+                    parsed, provider = llm_router.route_vision_json_audit([img_p], "Inspect scene", prefer_gemini=True)
+                self.assertEqual(provider, "NIM Vision (nemotron-3.5-vl-120b)")
+                self.assertIsNotNone(parsed)
+                self.assertEqual(parsed["verdict"], "PASS")
+                self.assertEqual(len(captured_payloads), 1)
+                self.assertEqual(captured_payloads[0]["model"], "nvidia/nemotron-3.5-super-vl-120b-a12b")
+            finally:
+                llm_router._LLM_CIRCUIT.clear()
+                llm_router._LLM_CIRCUIT.update(orig_circuit)
+                llm_router._TIMEOUT_COUNTS.clear()
+                llm_router._TIMEOUT_COUNTS.update(orig_timeouts)
+
+    def test_gate3_vision_soft_passes_when_all_apis_timeout(self) -> None:
+        from unittest import mock
+        from PIL import Image, ImageDraw
+        from story_pipeline import strict_auditor_v2 as sa2
+
+        with tempfile.TemporaryDirectory() as tmp:
+            img_p = pathlib.Path(tmp) / "ep_77_scene_1.jpg"
+            im = Image.new("RGB", (1080, 1920), (20, 30, 50))
+            draw = ImageDraw.Draw(im)
+            for i in range(0, 1080, 60):
+                draw.line([(i, 0), (1080 - i, 1920)], fill=(230, 200, 120), width=6)
+            im.save(img_p, "JPEG", quality=95)
+
+            scenes = [{"beat_number": 1, "narration": "Europa Clipper passes Jupiter on a gravity slingshot trajectory."}]
+            with mock.patch.object(sa2, "route_vision_json_audit", return_value=(None, "timeout_unavailable")), \
+                 mock.patch.object(sa2, "log_print") as log_spy:
+                self.assertTrue(sa2.gate3_image_assets({1: img_p}, scenes, run_vision_audit=True))
+                logged = "\n".join(str(c.args[0]) for c in log_spy.call_args_list if c.args)
+                self.assertIn("soft-passing", logged.lower())
+
+    def test_stage3_candidate_image_retries_up_to_three_attempts(self) -> None:
+        from unittest import mock
+        from PIL import Image
+        from story_pipeline import hd_image_engine as hd
+        from story_pipeline.strict_auditor_v2 import AuditFailure
+
+        with tempfile.TemporaryDirectory() as tmp:
+            pub_dir = pathlib.Path(tmp)
+            (pub_dir / "images").mkdir(parents=True, exist_ok=True)
+            beats = [
+                {"beat_number": i, "narration": f"Scene {i}", "search_query": f"space probe {i}"}
+                for i in range(1, 6)
+            ]
+
+            gen_calls: list[dict] = []
+
+            def _fake_gen(b_list, ep_num, *, preserve_used_ids=False, retry_round=0, target_beats=None):
+                gen_calls.append({
+                    "preserve_used_ids": preserve_used_ids,
+                    "retry_round": retry_round,
+                    "target_beats": sorted(target_beats) if target_beats else None,
+                })
+                for b in b_list:
+                    bn = b["beat_number"]
+                    b["image_url"] = f"images/ep_{ep_num}_scene_{bn}.jpg"
+                    p = pub_dir / b["image_url"]
+                    if not p.exists():
+                        Image.new("RGB", (100, 100), (80, 90, 120)).save(p, "JPEG")
+                return b_list
+
+            gate_outcomes = [
+                AuditFailure("Gate3-Vision", "Image 2 is a text poster", failed_beats=[2]),
+                AuditFailure("Gate3-Vision", "Image 2 still wrong", failed_beats=[2]),
+                AuditFailure("Gate3-Vision", "Image 2 third mismatch", failed_beats=[2]),
+                True,
+            ]
+
+            with mock.patch.object(hd, "generate_all_beat_images", side_effect=_fake_gen), \
+                 mock.patch.object(hd, "_USED_OPENVERSE_IDS", set()):
+                res_map = hd.generate_and_audit_stage3_visuals(
+                    beats=beats,
+                    ep_num=77,
+                    public_dir=pub_dir,
+                    audit_visual_fn=lambda b, d: True,
+                    gate3_fn=lambda m, b, run_vision_audit=True: (
+                        gate_outcomes.pop(0) if not isinstance(gate_outcomes[0], Exception) else (_ for _ in ()).throw(gate_outcomes.pop(0))
+                    ),
+                    max_vision_retries=3,
+                )
+            self.assertEqual(len(res_map), 5)
+            self.assertEqual(len(gen_calls), 4)
+            self.assertFalse(gen_calls[0]["preserve_used_ids"])
+            self.assertEqual([c["retry_round"] for c in gen_calls], [0, 1, 2, 3])
+            self.assertTrue(all(c["preserve_used_ids"] for c in gen_calls[1:]))
+            self.assertEqual(gen_calls[1]["target_beats"], [2])
+            self.assertEqual(gen_calls[2]["target_beats"], [2])
+
+            queries_r0 = hd._build_stock_search_queries("infrared space camera lens", narration="NASA infrared probe orbits Europa", search_query="infrared space camera lens", retry_round=0)
+            queries_r2 = hd._build_stock_search_queries("infrared space camera lens", narration="NASA infrared probe orbits Europa", search_query="infrared space camera lens", retry_round=2)
+            self.assertNotEqual(queries_r0[0], queries_r2[0])
+
+    def test_openverse_skips_used_candidate_on_retry(self) -> None:
+        from unittest import mock
+        from io import BytesIO
+        from PIL import Image
+        from story_pipeline import hd_image_engine as hd
+
+        buf = BytesIO()
+        Image.new("RGB", (800, 1200), (30, 80, 140)).save(buf, format="JPEG")
+        jpg_bytes = buf.getvalue()
+
+        class _FakeResp:
+            def __init__(self, raw: bytes):
+                self._raw = raw
+
+            def read(self) -> bytes:
+                return self._raw
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        ov_payload = json.dumps({
+            "results": [
+                {"id": "ov-cand-1", "width": 900, "height": 1400, "title": "Space probe 1", "url": "https://img.example/1.jpg"},
+                {"id": "ov-cand-2", "width": 900, "height": 1400, "title": "Space probe 2", "url": "https://img.example/2.jpg"},
+            ]
+        }).encode("utf-8")
+
+        picked_urls: list[str] = []
+
+        def _fake_urlopen(req, timeout=18, context=None):
+            url = req.full_url if hasattr(req, "full_url") else str(req)
+            if "api.openverse.org" in url:
+                return _FakeResp(ov_payload)
+            picked_urls.append(url)
+            return _FakeResp(jpg_bytes)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out1 = pathlib.Path(tmp) / "s1.jpg"
+            out2 = pathlib.Path(tmp) / "s2.jpg"
+            hd._USED_OPENVERSE_IDS.clear()
+            with mock.patch("urllib.request.urlopen", side_effect=_fake_urlopen), \
+                 mock.patch.object(hd, "_OPENVERSE_ACTIVE", True):
+                ok1 = hd.generate_openverse_hd("Europa probe", out1, search_query="europa spacecraft", retry_round=0)
+                ok2 = hd.generate_openverse_hd("Europa probe", out2, search_query="europa spacecraft", retry_round=1)
+            self.assertTrue(ok1 and ok2)
+            self.assertEqual(picked_urls, ["https://img.example/1.jpg", "https://img.example/2.jpg"])
+
+    def test_crash_handler_preserves_episode_num_and_topic(self) -> None:
+        from unittest import mock
+        from story_pipeline import self_trainer, telegram_notifier, training_pipeline
+
+        with tempfile.TemporaryDirectory() as tmp:
+            orig_cal = self_trainer.CALIBRATION_FILE
+            orig_rules = self_trainer.LEARNED_RULES_FILE
+            orig_fail = training_pipeline.TRAINING_FAILURES_FILE
+            self_trainer.CALIBRATION_FILE = pathlib.Path(tmp) / "cal.json"
+            self_trainer.LEARNED_RULES_FILE = pathlib.Path(tmp) / "rules.json"
+            training_pipeline.TRAINING_FAILURES_FILE = pathlib.Path(tmp) / "failures.jsonl"
+            telegram_notifier.RUN_TRACKER.reset()
+            try:
+                with mock.patch.object(telegram_notifier, "send_unified_telegram_dispatch", return_value=True):
+                    training_pipeline.trigger_failure_training(
+                        stage_name="Stage 3: 3D Visuals & Vision Audit",
+                        error=RuntimeError("[Gate3-Vision] Mismatch"),
+                        episode_num=77,
+                        topic="NASA spotted Earth from Jupiter-bound probe",
+                    )
+                    report = telegram_notifier.RUN_TRACKER.build_report()
+                    self.assertIn("EP #77", report)
+                    self.assertNotIn("EP #1 ", report)
+                    self.assertIn("NASA spotted Earth from Jupiter-bound probe", report)
+
+                    telegram_notifier.RUN_TRACKER.reset()
+                    telegram_notifier.notify_error(
+                        stage_name="Autonomous Story Pipeline",
+                        error_msg="Fatal crash",
+                        episode_num=78,
+                        topic="Quantum Vacuum Decay Explained",
+                    )
+                    report2 = telegram_notifier.RUN_TRACKER.build_report()
+                    self.assertIn("EP #78", report2)
+                    self.assertIn("Quantum Vacuum Decay Explained", report2)
+            finally:
+                self_trainer.CALIBRATION_FILE = orig_cal
+                self_trainer.LEARNED_RULES_FILE = orig_rules
+                training_pipeline.TRAINING_FAILURES_FILE = orig_fail
+
 
 if __name__ == "__main__":
     unittest.main()

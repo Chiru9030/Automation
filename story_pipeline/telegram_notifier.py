@@ -682,8 +682,20 @@ def notify_zero_upload_blocked(episode_num: int, title: str, reason: str) -> boo
     return send_unified_telegram_dispatch(video_path=None)
 
 
-def notify_error(stage_name: str, error_msg: str, exc: Exception | None = None) -> bool:
+def notify_error(
+    stage_name: str,
+    error_msg: str,
+    exc: Exception | None = None,
+    episode_num: int | None = None,
+    topic: str | None = None,
+) -> bool:
     """Records fatal pipeline failure and delivers single emergency alert message."""
+    if episode_num is not None and episode_num > 0:
+        RUN_TRACKER.episode_num = int(episode_num)
+    if topic and str(topic).strip():
+        RUN_TRACKER.topic = str(topic).strip()
+    elif not RUN_TRACKER.topic:
+        RUN_TRACKER.topic = f"Episode #{RUN_TRACKER.episode_num}"
     RUN_TRACKER.status = "FAILED"
     clean_err = str(error_msg)[:120]
     RUN_TRACKER.record_step_failure(stage_name, clean_err)

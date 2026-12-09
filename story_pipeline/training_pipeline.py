@@ -125,7 +125,13 @@ def diagnose_root_cause(stage_name: str, error: Exception, payload: dict[str, An
     return diagnosis, remedy
 
 
-def trigger_failure_training(stage_name: str, error: Exception, payload: dict[str, Any] | None = None) -> None:
+def trigger_failure_training(
+    stage_name: str,
+    error: Exception,
+    payload: dict[str, Any] | None = None,
+    episode_num: int | None = None,
+    topic: str | None = None,
+) -> None:
     """
     Executes instant training & triage pipeline upon any failure:
     1. Distills failure rule into learned_rules.json + calibration.
@@ -137,6 +143,8 @@ def trigger_failure_training(stage_name: str, error: Exception, payload: dict[st
 
     training_entry = {
         "timestamp": now_iso,
+        "episode": episode_num,
+        "topic": topic,
         "stage": stage_name,
         "error_type": type(error).__name__,
         "error_message": str(error),
@@ -165,7 +173,13 @@ def trigger_failure_training(stage_name: str, error: Exception, payload: dict[st
             f"⚙️ Calibration: {remedy.get('action')}\n\n"
             f"🛑 Execution halted immediately. Next steps blocked."
         )
-        notify_error(stage_name=f"Training Pipeline [{stage_name}]", error_msg=alert_msg, exc=error)
+        notify_error(
+            stage_name=f"Training Pipeline [{stage_name}]",
+            error_msg=alert_msg,
+            exc=error,
+            episode_num=episode_num,
+            topic=topic,
+        )
     except Exception as tele_err:
         log_recoverable_error("training_pipeline.telegram_notify", tele_err)
 

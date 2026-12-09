@@ -50,7 +50,11 @@ from story_pipeline.story_extractor import (
 from story_pipeline.viral_topic_engine import generate_unique_viral_topic
 from story_pipeline.news_trend_engine import generate_news_grounded_topic
 from story_pipeline.viral_script_engine import generate_viral_script
-from story_pipeline.hd_image_engine import generate_all_beat_images, generate_hd_image
+from story_pipeline.hd_image_engine import (
+    generate_all_beat_images,
+    generate_and_audit_stage3_visuals,
+    generate_hd_image,
+)
 from story_pipeline.neural_audio_engine import build_audio_and_timings_sync
 from story_pipeline.kinetic_subtitle_engine import compile_kinetic_subtitles
 from story_pipeline.text_to_video_engine import generate_all_scene_videos
@@ -182,6 +186,9 @@ def process_next_story(custom_topic: str | None = None, publish: bool = True) ->
     print_daily_monthly_budget_banner()
 
     current_stage = "Stage 1: Trending News Viral Topic Generator"
+    ep_num: int = max(1, int(load_history().get("episode_count", 0)) + 1)
+    chapter_title: str = (custom_topic or os.getenv("CUSTOM_TOPIC") or "").strip() or f"Episode #{ep_num}"
+    RUN_TRACKER.set_topic(chapter_title, ep_num)
     try:
         # -------------------------------------------------------------
         # STAGE 0.0: Pre-Flight Storage Pruning (Prevents Disk Exhaustion)
@@ -202,6 +209,7 @@ def process_next_story(custom_topic: str | None = None, publish: bool = True) ->
             if pending_backlog:
                 item = pending_backlog[0]
                 queued_ep = item.get("episode_num")
+                RUN_TRACKER.set_topic(item.get("title") or f"Episode #{queued_ep}", queued_ep or ep_num)
                 vid_p = Path(item.get("video_path", ""))
                 thumb_p = Path(item.get("thumbnail_path", ""))
                 if not allowed_today:
@@ -331,8 +339,9 @@ def process_next_story(custom_topic: str | None = None, publish: bool = True) ->
                 log_print(f"⚠️ [News Engine Notice] Falling back to static topic engine ({e_news})")
                 topic_data = generate_unique_viral_topic()
 
-        ep_num = topic_data.get("episode", 1)
-        chapter_title = topic_data.get("topic", f"Episode {ep_num}")
+        ep_num = topic_data.get("episode", ep_num)
+        chapter_title = topic_data.get("topic", f"Episode #{ep_num}")
+        RUN_TRACKER.set_topic(chapter_title, ep_num)
         genre = topic_data.get("category", "Science & Mind-Blowing Facts")
         clean_book_name = chapter_title
         chapter_id = f"dynamic::{chapter_title}::Ep{ep_num}"
@@ -363,6 +372,7 @@ def process_next_story(custom_topic: str | None = None, publish: bool = True) ->
                 gate1_script_structure(script_data)
                 g2_info = gate2_llm_quality(script_data)
                 llm_eval_score = float(g2_info.get("score", 7.5))
+                RUN_TRACKER.critic_score = llm_eval_score
                 audit_scientific_factuality(script_data)
                 if script_attempt > 1 and "Script" in RUN_TRACKER.models_used:
                     prev_m = RUN_TRACKER.models_used["Script"]
@@ -404,6 +414,7 @@ def process_next_story(custom_topic: str | None = None, publish: bool = True) ->
                         log_recoverable_error("story_runner.topic_pivot", e_pivot)
                         topic_data = generate_unique_viral_topic()
                     chapter_title = topic_data.get("topic", chapter_title)
+                    RUN_TRACKER.set_topic(chapter_title, ep_num)
                     genre = topic_data.get("category", genre)
                     clean_book_name = chapter_title
                     chapter_id = f"dynamic::{chapter_title}::Ep{ep_num}"
@@ -439,36 +450,15 @@ def process_next_story(custom_topic: str | None = None, publish: bool = True) ->
             current_stage = "Stage 3: 3D Visuals & Vision Audit"
             log_print(f"\n🎨 [Stage 3/8] Generating 1080x1920 visuals for all {len(beats)} beats...")
             PUBLIC_IMAGES_DIR.mkdir(parents=True, exist_ok=True)
-            generate_all_beat_images(beats, ep_num)
-            audit_visual_assets(beats, PUBLIC_DIR)
-            for idx, b in enumerate(beats):
-                bn = b.get("beat_number", idx + 1)
-                img_rel = b.get("image_url", f"images/ep_{ep_num}_scene_{bn}.jpg")
-                images_map[bn] = PUBLIC_DIR / img_rel
-            try:
-                gate3_image_assets(images_map, beats, run_vision_audit=True)
-            except AuditFailureV2 as vis_err:
-                if "Gate3-Vision" in str(vis_err):
-                    log_print(f"🔄 [Stage 3 Self-Heal] Vision audit flagged visual mismatch ({vis_err}). Switching image tier & regenerating once...")
-                    RUN_TRACKER.record_model_failure("Gate3-Vision", str(vis_err)[:65])
-                    for p in images_map.values():
-                        p.unlink(missing_ok=True)
-                    prev_alt = os.getenv("FORCE_IMAGE_ALT_TIER")
-                    os.environ["FORCE_IMAGE_ALT_TIER"] = "true"
-                    try:
-                        generate_all_beat_images(beats, ep_num)
-                    finally:
-                        if prev_alt is None:
-                            os.environ.pop("FORCE_IMAGE_ALT_TIER", None)
-                        else:
-                            os.environ["FORCE_IMAGE_ALT_TIER"] = prev_alt
-                    for idx, b in enumerate(beats):
-                        bn = b.get("beat_number", idx + 1)
-                        img_rel = b.get("image_url", f"images/ep_{ep_num}_scene_{bn}.jpg")
-                        images_map[bn] = PUBLIC_DIR / img_rel
-                    gate3_image_assets(images_map, beats, run_vision_audit=True)
-                else:
-                    raise
+            images_map = generate_and_audit_stage3_visuals(
+                beats=beats,
+                ep_num=ep_num,
+                public_dir=PUBLIC_DIR,
+                audit_visual_fn=audit_visual_assets,
+                gate3_fn=gate3_image_assets,
+                tracker=RUN_TRACKER,
+                max_vision_retries=3,
+            )
         else:
             log_print("\n⏩ [Stage 3/8] Pure Text-to-Video (T2V) mode active — skipping batch image synthesis.")
 
@@ -840,7 +830,13 @@ def process_next_story(custom_topic: str | None = None, publish: bool = True) ->
     except Exception as e:
         log_print(f"\n🚨 [CRITICAL AUDIT HALT] Pipeline rejected at: [{current_stage}]")
         log_print(f"   Reason: {e}")
-        trigger_failure_training(stage_name=current_stage, error=e)
+        RUN_TRACKER.set_topic(chapter_title, ep_num)
+        trigger_failure_training(
+            stage_name=current_stage,
+            error=e,
+            episode_num=ep_num,
+            topic=chapter_title,
+        )
         raise
 
 
@@ -865,5 +861,11 @@ if __name__ == "__main__":
         )
     except Exception as e:
         log_print(f"🚨 Pipeline Fatal Error: {e}")
-        notify_error(stage_name="Autonomous Story Pipeline", error_msg=str(e), exc=e)
+        notify_error(
+            stage_name="Autonomous Story Pipeline",
+            error_msg=str(e),
+            exc=e,
+            episode_num=RUN_TRACKER.episode_num,
+            topic=RUN_TRACKER.topic,
+        )
         sys.exit(1)

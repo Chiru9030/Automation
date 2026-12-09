@@ -345,95 +345,198 @@ def route_json_completion(
     raise RuntimeError(f"All {len(candidates)} LLM providers failed for role='{role}': " + " | ".join(errors[-4:]))
 
 
+def _classify_vision_exception(exc: Exception) -> tuple[bool, bool, bool]:
+    """Classifies a vision API failure as (is_timeout, is_rate_limited, is_permanent_auth)."""
+    low = str(exc).lower()
+    is_timeout = isinstance(exc, TimeoutError) or any(
+        tok in low
+        for tok in (
+            "504",
+            "deadline_exceeded",
+            "timed out",
+            "timeout",
+            "remote end closed",
+            "connection reset",
+            "temporarily unavailable",
+        )
+    )
+    is_rate = any(tok in low for tok in ("429", "resource_exhausted", "rate limit"))
+    is_auth = any(tok in low for tok in ("401", "402", "403", "404", "unauthorized", "invalid api key"))
+    return is_timeout, is_rate, is_auth
+
+
+def _build_openai_vision_blocks(valid_paths: list[Path], prompt: str) -> list[dict[str, Any]]:
+    content_blocks: list[dict[str, Any]] = [{"type": "text", "text": prompt}]
+    for img_p in valid_paths[:4]:
+        b64 = base64.b64encode(img_p.read_bytes()).decode("ascii")
+        mime = "image/jpeg" if img_p.suffix.lower() in (".jpg", ".jpeg") else "image/png"
+        content_blocks.append({"type": "image_url", "image_url": {"url": f"data:{mime};base64,{b64}"}})
+    return content_blocks
+
+
+def _call_nvidia_vision(
+    valid_paths: list[Path],
+    prompt: str,
+    temperature: float,
+    nvidia_key: str,
+) -> tuple[dict[str, Any] | None, str, bool]:
+    """Calls NVIDIA NIM Vision (nvidia/nemotron-3.5-super-vl-120b-a12b). Returns (parsed, label, saw_timeout)."""
+    circuit_lbl = "NVIDIA Vision (nvidia/nemotron-3.5-super-vl-120b-a12b)"
+    legacy_lbl = "NVIDIA Vision (nemotron-3.5-super-vl-120b)"
+    if not _LLM_CIRCUIT.get(circuit_lbl, True) or not _LLM_CIRCUIT.get(legacy_lbl, True):
+        return None, circuit_lbl, False
+
+    try:
+        payload = {
+            "model": "nvidia/nemotron-3.5-super-vl-120b-a12b",
+            "messages": [{"role": "user", "content": _build_openai_vision_blocks(valid_paths, prompt)}],
+            "temperature": temperature,
+            "max_tokens": 900,
+            "chat_template_kwargs": {"enable_thinking": False},
+        }
+        req = urllib.request.Request(
+            "https://integrate.api.nvidia.com/v1/chat/completions",
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Authorization": f"Bearer {nvidia_key}", "Content-Type": "application/json"},
+        )
+        with urllib.request.urlopen(req, timeout=28, context=_SSL_CONTEXT) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        txt = (data.get("choices", [{}])[0].get("message", {}).get("content") or "").strip()
+        if txt:
+            return extract_json_object(txt), "NIM Vision (nemotron-3.5-vl-120b)", False
+    except Exception as exc:
+        is_timeout, is_rate, is_auth = _classify_vision_exception(exc)
+        if is_auth:
+            _LLM_CIRCUIT[circuit_lbl] = False
+        elif is_timeout or is_rate:
+            _TIMEOUT_COUNTS[circuit_lbl] = _TIMEOUT_COUNTS.get(circuit_lbl, 0) + 1
+            if _TIMEOUT_COUNTS[circuit_lbl] >= 2:
+                _LLM_CIRCUIT[circuit_lbl] = False
+        _record_tracker_failure("NIM Vision 120B", str(exc))
+        log_recoverable_error("llm_router.vision_nvidia_120b", exc)
+        return None, circuit_lbl, (is_timeout or is_rate)
+    return None, circuit_lbl, False
+
+
+def _call_gemini_vision(
+    valid_paths: list[Path],
+    prompt: str,
+    temperature: float,
+    gemini_key: str,
+) -> tuple[dict[str, Any] | None, str, bool, bool]:
+    """Calls Gemini Vision models. Returns (parsed, label, hit_504_or_429, saw_timeout)."""
+    hit_504_or_429 = False
+    saw_timeout = False
+    try:
+        from google import genai
+        from google.genai import types
+
+        client = genai.Client(api_key=gemini_key, http_options=types.HttpOptions(timeout=20000))
+        parts: list[Any] = [prompt]
+        for img_p in valid_paths[:4]:
+            mime = "image/jpeg" if img_p.suffix.lower() in (".jpg", ".jpeg") else "image/png"
+            parts.append(types.Part.from_bytes(data=img_p.read_bytes(), mime_type=mime))
+
+        for gm in ["gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"]:
+            lbl = f"Gemini Vision ({gm})"
+            if not _LLM_CIRCUIT.get(lbl, True):
+                continue
+            try:
+                resp = client.models.generate_content(
+                    model=gm,
+                    contents=parts,
+                    config=types.GenerateContentConfig(
+                        response_mime_type="application/json",
+                        temperature=temperature,
+                        max_output_tokens=600,
+                    ),
+                )
+                if resp and resp.text:
+                    return extract_json_object(resp.text), lbl, False, False
+            except Exception as exc:
+                is_timeout, is_rate, is_auth = _classify_vision_exception(exc)
+                if is_rate or is_auth:
+                    _LLM_CIRCUIT[lbl] = False
+                elif is_timeout:
+                    _TIMEOUT_COUNTS[lbl] = _TIMEOUT_COUNTS.get(lbl, 0) + 1
+                    if _TIMEOUT_COUNTS[lbl] >= 2:
+                        _LLM_CIRCUIT[lbl] = False
+                _record_tracker_failure(lbl, str(exc))
+                log_print(f"  ℹ️ [Vision Audit] Skipping {gm}: {str(exc)[:80]}")
+                if is_timeout or is_rate:
+                    hit_504_or_429 = True
+                    saw_timeout = saw_timeout or is_timeout
+                    log_print(
+                        f"  ⚠️ [Gate3-Vision] {gm} hit 504/429 — routing directly to nvidia/nemotron-3.5-super-vl-120b-a12b..."
+                    )
+                    break
+    except Exception as exc:
+        is_timeout, is_rate, _ = _classify_vision_exception(exc)
+        hit_504_or_429 = hit_504_or_429 or is_timeout or is_rate
+        saw_timeout = saw_timeout or is_timeout
+        log_recoverable_error("llm_router.vision_gemini", exc)
+    return None, "Gemini Vision", hit_504_or_429, saw_timeout
+
+
 def route_vision_json_audit(
     image_paths: list[Path],
     prompt: str,
     temperature: float = 0.1,
+    prefer_gemini: bool | None = None,
 ) -> tuple[dict[str, Any] | None, str]:
     """
-    Multimodal vision audit prioritizing NVIDIA Nemotron 3.5 Super VL 120B, with Gemini Vision failover.
-    Returns (parsed_json_or_None, provider_label).
+    Multimodal vision audit with automatic failover between Gemini Vision and NVIDIA Nemotron 3.5 Super VL 120B.
+    Routes directly to nvidia/nemotron-3.5-super-vl-120b-a12b whenever Gemini hits 504/429, and signals
+    soft-pass cleanly when all vision APIs time out.
     """
     valid_paths = [p for p in image_paths if p and p.exists() and p.stat().st_size > 10_000]
     if not valid_paths:
         return None, "none"
 
     nvidia_key = _clean_secret("NVIDIA_API_KEY")
-    if nvidia_key and _LLM_CIRCUIT.get("NVIDIA Vision (nemotron-3.5-super-vl-120b)", True):
-        try:
-            content_blocks: list[dict[str, Any]] = [{"type": "text", "text": prompt}]
-            for img_p in valid_paths[:4]:
-                b64 = base64.b64encode(img_p.read_bytes()).decode("ascii")
-                mime = "image/jpeg" if img_p.suffix.lower() in (".jpg", ".jpeg") else "image/png"
-                content_blocks.append({"type": "image_url", "image_url": {"url": f"data:{mime};base64,{b64}"}})
-            payload = {
-                "model": "nvidia/nemotron-3.5-super-vl-120b-a12b",
-                "messages": [{"role": "user", "content": content_blocks}],
-                "temperature": temperature,
-                "max_tokens": 900,
-                "chat_template_kwargs": {"enable_thinking": False},
-            }
-            req = urllib.request.Request(
-                "https://integrate.api.nvidia.com/v1/chat/completions",
-                data=json.dumps(payload).encode("utf-8"),
-                headers={"Authorization": f"Bearer {nvidia_key}", "Content-Type": "application/json"},
-            )
-            with urllib.request.urlopen(req, timeout=28, context=_SSL_CONTEXT) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
-            txt = (data.get("choices", [{}])[0].get("message", {}).get("content") or "").strip()
-            if txt:
-                return extract_json_object(txt), "NIM Vision (nemotron-3.5-vl-120b)"
-        except Exception as exc:
-            _LLM_CIRCUIT["NVIDIA Vision (nemotron-3.5-super-vl-120b)"] = False
-            _record_tracker_failure("NIM Vision 120B", str(exc))
-            log_recoverable_error("llm_router.vision_nvidia_120b", exc)
-
     gemini_key = _clean_secret("GEMINI_API_KEY")
-    if gemini_key:
-        try:
-            from google import genai
-            from google.genai import types
-
-            client = genai.Client(api_key=gemini_key, http_options=types.HttpOptions(timeout=20000))
-            parts: list[Any] = [prompt]
-            for img_p in valid_paths[:4]:
-                mime = "image/jpeg" if img_p.suffix.lower() in (".jpg", ".jpeg") else "image/png"
-                parts.append(types.Part.from_bytes(data=img_p.read_bytes(), mime_type=mime))
-
-            for gm in ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3.5-flash"]:
-                lbl = f"Gemini Vision ({gm})"
-                if not _LLM_CIRCUIT.get(lbl, True):
-                    continue
-                try:
-                    resp = client.models.generate_content(
-                        model=gm,
-                        contents=parts,
-                        config=types.GenerateContentConfig(
-                            response_mime_type="application/json",
-                            temperature=temperature,
-                            max_output_tokens=600,
-                        ),
-                    )
-                    if resp and resp.text:
-                        return extract_json_object(resp.text), lbl
-                except Exception as exc:
-                    if any(c in str(exc).lower() for c in ("429", "resource_exhausted", "404")):
-                        _LLM_CIRCUIT[lbl] = False
-                    log_print(f"  ℹ️ [Vision Audit] Skipping {gm}: {str(exc)[:80]}")
-        except Exception as exc:
-            log_recoverable_error("llm_router.vision_gemini", exc)
-
     xai_key = _clean_secret("XAI_API_KEY")
+    gemini_first = (
+        prefer_gemini
+        if prefer_gemini is not None
+        else (os.getenv("VISION_PREFER_GEMINI", "false").lower() in ("true", "1", "yes"))
+    )
+
+    saw_timeout = False
+
+    if gemini_first and gemini_key:
+        res, prov, hit_failover, gem_to = _call_gemini_vision(valid_paths, prompt, temperature, gemini_key)
+        saw_timeout = saw_timeout or gem_to
+        if res:
+            return res, prov
+        if nvidia_key and (hit_failover or not res):
+            res, prov, nv_to = _call_nvidia_vision(valid_paths, prompt, temperature, nvidia_key)
+            saw_timeout = saw_timeout or nv_to
+            if res:
+                return res, prov
+    else:
+        if nvidia_key:
+            res, prov, nv_to = _call_nvidia_vision(valid_paths, prompt, temperature, nvidia_key)
+            saw_timeout = saw_timeout or nv_to
+            if res:
+                return res, prov
+        if gemini_key:
+            res, prov, hit_failover, gem_to = _call_gemini_vision(valid_paths, prompt, temperature, gemini_key)
+            saw_timeout = saw_timeout or gem_to
+            if res:
+                return res, prov
+            if hit_failover and nvidia_key:
+                # Retry NVIDIA Nemotron VL once when Gemini hit 504/429 (unless permanently tripped)
+                res, prov, nv_to = _call_nvidia_vision(valid_paths, prompt, temperature, nvidia_key)
+                saw_timeout = saw_timeout or nv_to
+                if res:
+                    return res, prov
+
     if xai_key:
         try:
-            content_blocks = [{"type": "text", "text": prompt}]
-            for img_p in valid_paths[:4]:
-                b64 = base64.b64encode(img_p.read_bytes()).decode("ascii")
-                mime = "image/jpeg" if img_p.suffix.lower() in (".jpg", ".jpeg") else "image/png"
-                content_blocks.append({"type": "image_url", "image_url": {"url": f"data:{mime};base64,{b64}"}})
             payload = {
                 "model": "grok-4-fast",
-                "messages": [{"role": "user", "content": content_blocks}],
+                "messages": [{"role": "user", "content": _build_openai_vision_blocks(valid_paths, prompt)}],
                 "temperature": temperature,
                 "max_tokens": 512,
                 "response_format": {"type": "json_object"},
@@ -449,6 +552,11 @@ def route_vision_json_audit(
             if txt:
                 return extract_json_object(txt), "xAI Vision (grok-4-fast)"
         except Exception as exc:
+            is_timeout, is_rate, _ = _classify_vision_exception(exc)
+            saw_timeout = saw_timeout or is_timeout or is_rate
             log_recoverable_error("llm_router.vision_xai", exc)
 
+    if saw_timeout:
+        log_print("⚠️ [Gate3-Vision] All vision APIs timed out or hit 504/network errors — soft-passing.")
+        return None, "timeout_unavailable"
     return None, "unavailable"

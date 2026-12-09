@@ -154,6 +154,43 @@ def _build_unsplash_query(prompt: str, narration: str = "", search_query: str = 
     return " ".join(tokens[:3]) or "science technology dark"
 
 
+def _build_stock_search_queries(
+    prompt: str,
+    narration: str = "",
+    search_query: str = "",
+    beat_num: int = 1,
+    retry_round: int = 0,
+) -> list[str]:
+    """Builds deduplicated search queries ordered for initial relevance or broadened candidate retries."""
+    primary = _build_unsplash_query(prompt, narration=narration, search_query=search_query, beat_num=beat_num)
+    narrative_q = _build_unsplash_query(prompt, narration=narration, search_query="", beat_num=beat_num)
+    broad_two = " ".join(primary.split()[:2])
+    narr_two = " ".join(narrative_q.split()[:2])
+
+    # Single high-salience fallback keyword from narration/prompt as widest net
+    raw_tokens = [
+        t for t in re.findall(r"[a-z0-9]{4,}", _strip_camera_boilerplate(f"{search_query} {narration} {prompt}".lower()))
+        if t not in {"with", "that", "this", "from", "into", "over", "under", "about", "shot", "scene", "frame", "view"}
+    ]
+    wide_fallback = " ".join(dict.fromkeys(raw_tokens[:2]))
+
+    if retry_round <= 0:
+        ordered = [primary, broad_two, narrative_q, narr_two, wide_fallback]
+    elif retry_round == 1:
+        # Advance next candidate first, then fall back to narrative-derived terms
+        ordered = [primary, narrative_q, broad_two, narr_two, wide_fallback]
+    else:
+        # Retry round >= 2: broaden query first instead of repeating narrow search_query
+        ordered = [narrative_q, broad_two, narr_two, wide_fallback, primary]
+
+    out: list[str] = []
+    for q in ordered:
+        q_clean = re.sub(r"\s+", " ", (q or "")).strip()
+        if len(q_clean) >= 3 and q_clean not in out:
+            out.append(q_clean)
+    return out or ["science space technology"]
+
+
 def call_with_timeout(func, args=(), kwargs=None, timeout_sec=30):
     """Executes a function inside a worker thread with a strict maximum timeout."""
     if kwargs is None:
@@ -731,12 +768,37 @@ def generate_pollinations_clean(prompt: str, output_path: Path, seed: int = 42) 
 _UNSPLASH_ACTIVE = True
 
 
+def _download_and_standardize_photo(
+    img_url: str,
+    temp_raw: Path,
+    output_path: Path,
+    log_tag: str,
+    timeout: int = 18,
+    user_agent: str = "AutonomousShortsPipeline/2.0",
+) -> bool:
+    """Downloads a remote photo URL, crops/sharpens to 1080x1920, and validates file size."""
+    try:
+        req = urllib.request.Request(str(img_url), headers={"User-Agent": user_agent})
+        with urllib.request.urlopen(req, timeout=timeout, context=_SSL_CONTEXT) as ir:
+            temp_raw.write_bytes(ir.read())
+        with Image.open(temp_raw) as im:
+            im_std = standardize_to_1080x1920(im.convert("RGB"))
+            im_std.save(output_path, "JPEG", quality=95)
+        return output_path.exists() and output_path.stat().st_size > 25_000
+    except Exception as dl_exc:
+        log_recoverable_error(log_tag, dl_exc)
+        return False
+    finally:
+        temp_raw.unlink(missing_ok=True)
+
+
 def generate_nasa_hd(
     prompt: str,
     output_path: Path,
     beat_num: int = 1,
     narration: str = "",
     search_query: str = "",
+    retry_round: int = 0,
 ) -> bool:
     """Fetches authentic 1080x1920 NASA archival space photography when topic is astronomy/space."""
     combined = f"{search_query} {narration} {prompt}".lower()
@@ -749,45 +811,45 @@ def generate_nasa_hd(
         return False
 
     try:
-        query = _build_unsplash_query(prompt, narration=narration, search_query=search_query, beat_num=beat_num)
-        q_enc = urllib.parse.quote(query)
-        api_url = f"https://images-api.nasa.gov/search?q={q_enc}&media_type=image&page_size=10"
-        req = urllib.request.Request(api_url, headers={"User-Agent": "AutonomousShortsPipeline/2.0"})
-        with urllib.request.urlopen(req, timeout=12, context=_SSL_CONTEXT) as resp:
-            payload = json.loads(resp.read().decode("utf-8"))
-        items = (payload.get("collection") or {}).get("items") or []
-        for item in items:
-            data_list = item.get("data") or []
-            links = item.get("links") or []
-            if not data_list or not links:
-                continue
-            nasa_id = str(data_list[0].get("nasa_id") or "")
-            if nasa_id in _USED_NASA_IDS:
-                continue
-            title = str(data_list[0].get("title") or query)
-            if any(bad in title.lower() for bad in ("chart", "diagram", "graph", "poster", "logo", "infographic")):
-                continue
-            img_href = next((lk.get("href") for lk in links if lk.get("href")), None)
-            if not img_href:
-                continue
-            temp_raw = output_path.with_suffix(".nasa.jpg")
-            with urllib.request.urlopen(urllib.request.Request(img_href, headers={"User-Agent": "AutonomousShortsPipeline/2.0"}), timeout=18, context=_SSL_CONTEXT) as ir:
-                temp_raw.write_bytes(ir.read())
-            with Image.open(temp_raw) as im:
-                im_std = standardize_to_1080x1920(im.convert("RGB"))
-                im_std.save(output_path, "JPEG", quality=95)
-            temp_raw.unlink(missing_ok=True)
-            if output_path.exists() and output_path.stat().st_size > 25_000:
-                if nasa_id:
-                    _USED_NASA_IDS.add(nasa_id)
-                _record_image_meta(output_path, "nasa", title)
-                log_print(f"[IMAGE-ENGINE] [NASA HD] Authentic photography fetched for '{query}' -> {output_path.name}")
-                try:
-                    from story_pipeline.telegram_notifier import RUN_TRACKER
-                    RUN_TRACKER.record_stage_model("Visuals", "NASA HD Archive", is_backup=(not _POLLINATIONS_IMAGE_ACTIVE), retries=(0 if _POLLINATIONS_IMAGE_ACTIVE else 1))
-                except Exception as _exc:
-                    log_recoverable_error("story_pipeline/hd_image_engine.py:nasa_tracker", _exc)
-                return True
+        queries = _build_stock_search_queries(
+            prompt, narration=narration, search_query=search_query, beat_num=beat_num, retry_round=retry_round
+        )
+        for query in queries:
+            q_enc = urllib.parse.quote(query)
+            page = 1 + (retry_round // 2)
+            api_url = f"https://images-api.nasa.gov/search?q={q_enc}&media_type=image&page={page}&page_size=12"
+            req = urllib.request.Request(api_url, headers={"User-Agent": "AutonomousShortsPipeline/2.0"})
+            with urllib.request.urlopen(req, timeout=12, context=_SSL_CONTEXT) as resp:
+                payload = json.loads(resp.read().decode("utf-8"))
+            items = (payload.get("collection") or {}).get("items") or []
+            for item in items:
+                data_list = item.get("data") or []
+                links = item.get("links") or []
+                if not data_list or not links:
+                    continue
+                nasa_id = str(data_list[0].get("nasa_id") or "")
+                with _IMAGE_META_LOCK:
+                    if nasa_id and nasa_id in _USED_NASA_IDS:
+                        continue
+                title = str(data_list[0].get("title") or query)
+                if any(bad in title.lower() for bad in ("chart", "diagram", "graph", "poster", "logo", "infographic")):
+                    continue
+                img_href = next((lk.get("href") for lk in links if lk.get("href")), None)
+                if not img_href:
+                    continue
+                temp_raw = output_path.with_suffix(".nasa.jpg")
+                if _download_and_standardize_photo(img_href, temp_raw, output_path, "hd_image_engine.nasa_dl", timeout=18):
+                    if nasa_id:
+                        with _IMAGE_META_LOCK:
+                            _USED_NASA_IDS.add(nasa_id)
+                    _record_image_meta(output_path, "nasa", title)
+                    log_print(f"[IMAGE-ENGINE] [NASA HD] Authentic photography fetched for '{query}' -> {output_path.name}")
+                    try:
+                        from story_pipeline.telegram_notifier import RUN_TRACKER
+                        RUN_TRACKER.record_stage_model("Visuals", "NASA HD Archive", is_backup=(not _POLLINATIONS_IMAGE_ACTIVE), retries=max(retry_round, 0 if _POLLINATIONS_IMAGE_ACTIVE else 1))
+                    except Exception as _exc:
+                        log_recoverable_error("story_pipeline/hd_image_engine.py:nasa_tracker", _exc)
+                    return True
     except Exception as exc:
         log_recoverable_error("hd_image_engine.nasa_hd", exc)
     return False
@@ -799,6 +861,7 @@ def generate_unsplash_hd(
     beat_num: int = 1,
     narration: str = "",
     search_query: str = "",
+    retry_round: int = 0,
 ) -> bool:
     """High-resolution 1080x1920 Unsplash portrait photography backup when Unsplash key is set."""
     global _UNSPLASH_ACTIVE
@@ -812,64 +875,68 @@ def generate_unsplash_hd(
         "mock", "frame mockup", "neon sign",
     )
 
+    def _is_clean_photo(item: dict) -> bool:
+        item_id = item.get("id")
+        with _IMAGE_META_LOCK:
+            if item_id and item_id in _USED_UNSPLASH_IDS:
+                return False
+        meta_txt = f"{item.get('alt_description') or ''} {item.get('description') or ''} {item.get('slug') or ''}".lower()
+        return not any(b in meta_txt for b in graphic_ban)
+
     try:
-        query = _build_unsplash_query(prompt, narration=narration, search_query=search_query, beat_num=beat_num)
-        results: list[dict] = []
-        search_attempts = [
-            (query, "&orientation=portrait"),
-            (query, ""),
-            (" ".join(query.split()[:2]), ""),
-        ]
-        for q_try, orient_param in search_attempts:
-            if not q_try or len(q_try.strip()) < 3:
+        queries = _build_stock_search_queries(
+            prompt, narration=narration, search_query=search_query, beat_num=beat_num, retry_round=retry_round
+        )
+        page = 1 + (retry_round // 2)
+        search_attempts: list[tuple[str, str, int]] = []
+        for idx_q, q_try in enumerate(queries):
+            if idx_q == 0 and retry_round == 0:
+                search_attempts.append((q_try, "&orientation=portrait", 1))
+            search_attempts.append((q_try, "&orientation=portrait" if idx_q == 0 else "", page if idx_q == 0 else 1))
+            if idx_q == 0:
+                search_attempts.append((q_try, "", page))
+
+        seen_specs: set[tuple[str, str, int]] = set()
+        for q_try, orient_param, pg in search_attempts:
+            spec = (q_try, orient_param, pg)
+            if not q_try or len(q_try.strip()) < 3 or spec in seen_specs:
                 continue
+            seen_specs.add(spec)
             q_enc = urllib.parse.quote(q_try)
             api_url = (
                 f"https://api.unsplash.com/search/photos?query={q_enc}{orient_param}"
-                f"&content_filter=high&per_page=10&client_id={access_key}"
+                f"&content_filter=high&page={pg}&per_page=10&client_id={access_key}"
             )
             req = urllib.request.Request(api_url, headers={"User-Agent": "AutonomousShortsPipeline/2.0"})
             with urllib.request.urlopen(req, timeout=12, context=_SSL_CONTEXT) as resp:
                 payload = json.loads(resp.read().decode("utf-8"))
-            cand_res = payload.get("results") or []
-            if cand_res:
-                results = cand_res
-                query = q_try
-                break
-        if not results:
-            return False
+            results = payload.get("results") or []
+            if not results:
+                continue
 
-        def _is_clean_photo(item: dict) -> bool:
-            if item.get("id") in _USED_UNSPLASH_IDS:
-                return False
-            meta_txt = f"{item.get('alt_description') or ''} {item.get('description') or ''} {item.get('slug') or ''}".lower()
-            return not any(b in meta_txt for b in graphic_ban)
-
-        pick = next((r for r in results if _is_clean_photo(r)), None)
-        if pick is None:
-            pick = next((r for r in results if r.get("id") not in _USED_UNSPLASH_IDS), results[(beat_num - 1) % len(results)])
-        if pick.get("id"):
-            _USED_UNSPLASH_IDS.add(pick["id"])
-        img_url = (pick.get("urls") or {}).get("regular") or (pick.get("urls") or {}).get("full")
-        if not img_url:
-            return False
-        caption = str(pick.get("alt_description") or pick.get("description") or query)
-        temp_raw = output_path.with_suffix(".unsplash.jpg")
-        with urllib.request.urlopen(urllib.request.Request(img_url, headers={"User-Agent": "AutonomousShortsPipeline/2.0"}), timeout=20, context=_SSL_CONTEXT) as ir:
-            temp_raw.write_bytes(ir.read())
-        with Image.open(temp_raw) as im:
-            im_std = standardize_to_1080x1920(im.convert("RGB"))
-            im_std.save(output_path, "JPEG", quality=95)
-        temp_raw.unlink(missing_ok=True)
-        if output_path.exists() and output_path.stat().st_size > 25_000:
-            _record_image_meta(output_path, "unsplash", caption)
-            log_print(f"[IMAGE-ENGINE] [Unsplash HD] Crisp photography fetched for '{query}' -> {output_path.name}")
-            try:
-                from story_pipeline.telegram_notifier import RUN_TRACKER
-                RUN_TRACKER.record_stage_model("Visuals", "Unsplash HD Photography", is_backup=True, retries=(0 if _POLLINATIONS_IMAGE_ACTIVE else 1))
-            except Exception as _exc:
-                log_recoverable_error("story_pipeline/hd_image_engine.py:unsplash_tracker", _exc)
-            return True
+            with _IMAGE_META_LOCK:
+                used_snapshot = set(_USED_UNSPLASH_IDS)
+            clean_cands = [r for r in results if _is_clean_photo(r)]
+            unused_cands = clean_cands or [r for r in results if r.get("id") not in used_snapshot]
+            for pick in unused_cands:
+                img_url = (pick.get("urls") or {}).get("regular") or (pick.get("urls") or {}).get("full")
+                if not img_url:
+                    continue
+                pick_id = pick.get("id")
+                caption = str(pick.get("alt_description") or pick.get("description") or q_try)
+                temp_raw = output_path.with_suffix(".unsplash.jpg")
+                if _download_and_standardize_photo(img_url, temp_raw, output_path, "hd_image_engine.unsplash_dl", timeout=20):
+                    if pick_id:
+                        with _IMAGE_META_LOCK:
+                            _USED_UNSPLASH_IDS.add(pick_id)
+                    _record_image_meta(output_path, "unsplash", caption)
+                    log_print(f"[IMAGE-ENGINE] [Unsplash HD] Crisp photography fetched for '{q_try}' -> {output_path.name}")
+                    try:
+                        from story_pipeline.telegram_notifier import RUN_TRACKER
+                        RUN_TRACKER.record_stage_model("Visuals", "Unsplash HD Photography", is_backup=True, retries=max(retry_round, 0 if _POLLINATIONS_IMAGE_ACTIVE else 1))
+                    except Exception as _exc:
+                        log_recoverable_error("story_pipeline/hd_image_engine.py:unsplash_tracker", _exc)
+                    return True
     except Exception as exc:
         if "403" in str(exc) or "401" in str(exc) or "429" in str(exc):
             _UNSPLASH_ACTIVE = False
@@ -883,6 +950,7 @@ def generate_openverse_hd(
     beat_num: int = 1,
     narration: str = "",
     search_query: str = "",
+    retry_round: int = 0,
 ) -> bool:
     """Zero-API-key Openverse CC0 / public-domain high-res photography adapter for 3D parallax."""
     global _OPENVERSE_ACTIVE
@@ -894,9 +962,17 @@ def generate_openverse_hd(
         "diagram", "chart", "infographic", "watermark", "mockup", "clipart", "icon",
     )
     try:
-        query = _build_unsplash_query(prompt, narration=narration, search_query=search_query, beat_num=beat_num)
-        results: list[dict] = []
-        for q_try in (query, " ".join(query.split()[:2])):
+        queries = _build_stock_search_queries(
+            prompt, narration=narration, search_query=search_query, beat_num=beat_num, retry_round=retry_round
+        )
+        page = 1 + (retry_round // 2)
+        search_specs: list[tuple[str, int]] = []
+        for idx_q, q_try in enumerate(queries):
+            search_specs.append((q_try, page if idx_q == 0 else 1))
+            if idx_q == 0 and page > 1:
+                search_specs.append((q_try, 1))
+
+        for q_try, pg in search_specs:
             if not q_try or len(q_try.strip()) < 3:
                 continue
             api_url = (
@@ -905,6 +981,7 @@ def generate_openverse_hd(
                     "q": q_try,
                     "license_type": "commercial,modification",
                     "mature": "false",
+                    "page": str(pg),
                     "page_size": "12",
                 })
             )
@@ -914,55 +991,45 @@ def generate_openverse_hd(
             )
             with urllib.request.urlopen(req, timeout=12, context=_SSL_CONTEXT) as resp:
                 payload = json.loads(resp.read().decode("utf-8"))
-            cand_res = payload.get("results") or []
-            if cand_res:
-                results = cand_res
-                query = q_try
-                break
-        if not results:
-            return False
+            results = payload.get("results") or []
+            if not results:
+                continue
 
-        for item in results:
-            img_id = str(item.get("id") or "")
-            if img_id and img_id in _USED_OPENVERSE_IDS:
-                continue
-            w = int(item.get("width") or 0)
-            h = int(item.get("height") or 0)
-            if (w and w < 600) or (h and h < 600):
-                continue
-            title_txt = str(item.get("title") or "")
-            if any(b in title_txt.lower() for b in ban_words):
-                continue
-            img_url = item.get("url")
-            if not img_url or not str(img_url).lower().startswith("http"):
-                continue
-            temp_raw = output_path.with_suffix(".openverse.jpg")
-            try:
-                with urllib.request.urlopen(
-                    urllib.request.Request(str(img_url), headers={"User-Agent": "AutonomousShortsPipeline/2.0"}),
+            for item in results:
+                img_id = str(item.get("id") or "")
+                with _IMAGE_META_LOCK:
+                    if img_id and img_id in _USED_OPENVERSE_IDS:
+                        continue
+                w = int(item.get("width") or 0)
+                h = int(item.get("height") or 0)
+                if (w and w < 600) or (h and h < 600):
+                    continue
+                title_txt = str(item.get("title") or "")
+                if any(b in title_txt.lower() for b in ban_words):
+                    continue
+                img_url = item.get("url")
+                if not img_url or not str(img_url).lower().startswith("http"):
+                    continue
+                temp_raw = output_path.with_suffix(".openverse.jpg")
+                if _download_and_standardize_photo(
+                    img_url,
+                    temp_raw,
+                    output_path,
+                    "hd_image_engine.openverse_dl",
                     timeout=18,
-                    context=_SSL_CONTEXT,
-                ) as ir:
-                    temp_raw.write_bytes(ir.read())
-                with Image.open(temp_raw) as im:
-                    im_std = standardize_to_1080x1920(im.convert("RGB"))
-                    im_std.save(output_path, "JPEG", quality=95)
-            except Exception as dl_exc:
-                log_recoverable_error("hd_image_engine.openverse_dl", dl_exc)
-                continue
-            finally:
-                temp_raw.unlink(missing_ok=True)
-            if output_path.exists() and output_path.stat().st_size > 25_000:
-                if img_id:
-                    _USED_OPENVERSE_IDS.add(img_id)
-                _record_image_meta(output_path, "openverse", title_txt or query)
-                log_print(f"[IMAGE-ENGINE] [Openverse CC0] Clean photography fetched for '{query}' -> {output_path.name}")
-                try:
-                    from story_pipeline.telegram_notifier import RUN_TRACKER
-                    RUN_TRACKER.record_stage_model("Visuals", "Openverse CC0", is_backup=True, retries=0)
-                except Exception as _exc:
-                    log_recoverable_error("story_pipeline/hd_image_engine.py:openverse_tracker", _exc)
-                return True
+                    user_agent="AutonomousShortsPipeline/2.0",
+                ):
+                    if img_id:
+                        with _IMAGE_META_LOCK:
+                            _USED_OPENVERSE_IDS.add(img_id)
+                    _record_image_meta(output_path, "openverse", title_txt or q_try)
+                    log_print(f"[IMAGE-ENGINE] [Openverse CC0] Clean photography fetched for '{q_try}' -> {output_path.name}")
+                    try:
+                        from story_pipeline.telegram_notifier import RUN_TRACKER
+                        RUN_TRACKER.record_stage_model("Visuals", "Openverse CC0", is_backup=True, retries=retry_round)
+                    except Exception as _exc:
+                        log_recoverable_error("story_pipeline/hd_image_engine.py:openverse_tracker", _exc)
+                    return True
     except Exception as exc:
         if "403" in str(exc) or "429" in str(exc):
             _OPENVERSE_ACTIVE = False
@@ -978,6 +1045,8 @@ def generate_hd_image(
     style_hint: str = "",
     narration: str = "",
     search_query: str = "",
+    retry_round: int = 0,
+    exclude_source: str = "",
 ) -> Path:
     """Generates an authentic 9:16 vertical 1080x1920 visual with subject-first routing & failover."""
     output_path.parent.mkdir(parents=True, exist_ok=True)
@@ -996,33 +1065,33 @@ def generate_hd_image(
 
     # 2. Primary free-tier AI generator: Cloudflare Workers AI FLUX.1-schnell (cohesive 35mm film stills)
     if not alt_mode:
-        if generate_cloudflare_flux_hd(prompt, output_path, seed=seed, beat_num=beat_num, style_hint=style_hint):
+        if generate_cloudflare_flux_hd(prompt, output_path, seed=seed + retry_round * 97, beat_num=beat_num, style_hint=style_hint):
             return output_path
 
-    # 3. Space/astronomy fallback: public NASA imagery when Cloudflare AI is absent or rate-limited
-    if (not is_unreal_fantasy) and (not alt_mode):
-        if generate_nasa_hd(prompt, output_path, beat_num=beat_num, narration=narration, search_query=search_query):
+    # 3. Space/astronomy fallback: public NASA imagery (skip if NASA already failed Vision repeatedly on retry)
+    if (not is_unreal_fantasy) and (not alt_mode) and exclude_source != "nasa":
+        if generate_nasa_hd(prompt, output_path, beat_num=beat_num, narration=narration, search_query=search_query, retry_round=retry_round):
             return output_path
 
-    # 4. Stock/ZeroGPU/CPU fallbacks: Unsplash -> Openverse CC0 -> HF Spaces -> SD-Turbo
-    prefer_stock = (not is_unreal_fantasy) and (not alt_mode)
-    if prefer_stock:
-        if has_unsplash and generate_unsplash_hd(prompt, output_path, beat_num=beat_num, narration=narration, search_query=search_query):
+    # 4. Stock/ZeroGPU/CPU fallbacks: keep unused Unsplash & Openverse candidates active across retries
+    prefer_stock = not is_unreal_fantasy
+    if prefer_stock and not alt_mode:
+        if has_unsplash and generate_unsplash_hd(prompt, output_path, beat_num=beat_num, narration=narration, search_query=search_query, retry_round=retry_round):
             return output_path
-        if generate_openverse_hd(prompt, output_path, beat_num=beat_num, narration=narration, search_query=search_query):
+        if generate_openverse_hd(prompt, output_path, beat_num=beat_num, narration=narration, search_query=search_query, retry_round=retry_round):
             return output_path
-        if generate_flux_hf_space(enriched, output_path, seed=seed):
+        if generate_flux_hf_space(enriched, output_path, seed=seed + retry_round * 97):
             return output_path
-        if generate_sd_turbo_local(enriched, output_path, seed=seed, narration=narration, search_query=search_query):
+        if generate_sd_turbo_local(enriched, output_path, seed=seed + retry_round * 97, narration=narration, search_query=search_query):
             return output_path
     else:
-        if generate_flux_hf_space(enriched, output_path, seed=seed):
+        if generate_flux_hf_space(enriched, output_path, seed=seed + retry_round * 97):
             return output_path
-        if generate_openverse_hd(prompt, output_path, beat_num=beat_num, narration=narration, search_query=search_query):
+        if has_unsplash and generate_unsplash_hd(prompt, output_path, beat_num=beat_num, narration=narration, search_query=search_query, retry_round=retry_round):
             return output_path
-        if generate_sd_turbo_local(enriched, output_path, seed=seed, narration=narration, search_query=search_query):
+        if generate_openverse_hd(prompt, output_path, beat_num=beat_num, narration=narration, search_query=search_query, retry_round=retry_round):
             return output_path
-        if has_unsplash and generate_unsplash_hd(prompt, output_path, beat_num=beat_num, narration=narration, search_query=search_query):
+        if generate_sd_turbo_local(enriched, output_path, seed=seed + retry_round * 97, narration=narration, search_query=search_query):
             return output_path
 
     # Hard Failure: Zero-upload safety guard strictly prohibits fake or missing images!
@@ -1032,7 +1101,7 @@ def generate_hd_image(
     )
 
 
-def _process_single_scene_image(beat: dict, episode_num: int) -> dict:
+def _process_single_scene_image(beat: dict, episode_num: int, retry_round: int = 0) -> dict:
     """Worker to generate, standardize, and audit a single scene visual asset."""
     from story_pipeline.strict_pipeline_auditor import (
         audit_single_visual_asset,
@@ -1048,9 +1117,10 @@ def _process_single_scene_image(beat: dict, episode_num: int) -> dict:
     search_query = beat.get("search_query", "")
     seed = int(episode_num * 100 + b_num * 17)
     beat_title = beat.get("title", f"Scene #{b_num}")
+    prev_source = str(beat.get("image_source") or "") if retry_round > 0 else ""
 
-    # Check if a valid, certified visual asset already exists on disk
-    if out_file.exists() and out_file.stat().st_size > 25_000:
+    # Check if a valid, certified visual asset already exists on disk (skip cache on explicit retry)
+    if retry_round == 0 and out_file.exists() and out_file.stat().st_size > 25_000:
         try:
             metrics = audit_single_visual_asset(out_file, prompt=prompt, beat_title=beat_title)
             log_print(
@@ -1079,6 +1149,8 @@ def _process_single_scene_image(beat: dict, episode_num: int) -> dict:
                 style_hint=style_hint,
                 narration=narration,
                 search_query=search_query,
+                retry_round=retry_round,
+                exclude_source=prev_source if retry_round >= 2 else "",
             )
             metrics = audit_single_visual_asset(out_file, prompt=prompt, beat_title=beat_title)
 
@@ -1112,20 +1184,40 @@ def _process_single_scene_image(beat: dict, episode_num: int) -> dict:
     return beat
 
 
-def generate_all_beat_images(beats: list[dict], episode_num: int) -> list[dict]:
-    """Generates enhanced visuals for all scenes/beats concurrently with active quality auditing."""
-    _USED_UNSPLASH_IDS.clear()
-    _USED_NASA_IDS.clear()
-    _USED_OPENVERSE_IDS.clear()
+def generate_all_beat_images(
+    beats: list[dict],
+    episode_num: int,
+    *,
+    preserve_used_ids: bool = False,
+    retry_round: int = 0,
+    target_beats: set[int] | list[int] | None = None,
+) -> list[dict]:
+    """Generates enhanced visuals for all (or targeted) scenes/beats concurrently with active quality auditing."""
+    if not preserve_used_ids and retry_round == 0:
+        _USED_UNSPLASH_IDS.clear()
+        _USED_NASA_IDS.clear()
+        _USED_OPENVERSE_IDS.clear()
+
     PUBLIC_IMAGES_DIR.mkdir(parents=True, exist_ok=True)
-    log_print(f"\n🎨 [Image Engine] Batch-generating {len(beats)} rapid-cut scene visuals...")
+    target_set = {int(x) for x in target_beats} if target_beats else None
+    beats_to_run = [
+        b for b in beats
+        if not target_set or int(b.get("scene_number") or b.get("beat_number", 0)) in target_set
+    ]
+    if target_set:
+        log_print(
+            f"\n🎨 [Image Engine] Retry round {retry_round}: regenerating scenes {sorted(target_set)} "
+            f"with next ranked candidates / broadened queries..."
+        )
+    else:
+        log_print(f"\n🎨 [Image Engine] Batch-generating {len(beats_to_run)} rapid-cut scene visuals...")
 
     # Use 2 paced workers for cloud endpoints (lazy SD-Turbo handles its own internal lock safely)
-    max_workers = min(2, len(beats))
+    max_workers = min(2, max(1, len(beats_to_run)))
     with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as executor:
         futures = []
-        for beat in beats:
-            futures.append(executor.submit(_process_single_scene_image, beat, episode_num))
+        for beat in beats_to_run:
+            futures.append(executor.submit(_process_single_scene_image, beat, episode_num, retry_round))
             time.sleep(0.4)  # 400ms pacing prevents burst rate limiting
 
         for future in concurrent.futures.as_completed(futures):
@@ -1134,3 +1226,77 @@ def generate_all_beat_images(beats: list[dict], episode_num: int) -> list[dict]:
             log_print(f"  ✅ Scene {sc_num}/{len(beats)} visual ready -> {res_beat['image_url']}")
 
     return beats
+
+
+def generate_and_audit_stage3_visuals(
+    beats: list[dict],
+    ep_num: int,
+    public_dir: Path,
+    audit_visual_fn: Any,
+    gate3_fn: Any,
+    tracker: Any = None,
+    max_vision_retries: int = 3,
+) -> dict[int, Path]:
+    """
+    Runs Stage 3 visual generation + Gate3-Vision audit with up to `max_vision_retries`
+    candidate-image retries (fetching next ranked candidates and broadening queries).
+    """
+    def _build_map() -> dict[int, Path]:
+        out: dict[int, Path] = {}
+        for idx, b in enumerate(beats):
+            bn = int(b.get("beat_number", b.get("scene_number", idx + 1)))
+            img_rel = b.get("image_url", f"images/ep_{ep_num}_scene_{bn}.jpg")
+            out[bn] = public_dir / img_rel
+        return out
+
+    generate_all_beat_images(beats, ep_num, preserve_used_ids=False, retry_round=0)
+    audit_visual_fn(beats, public_dir)
+    images_map = _build_map()
+
+    for vision_attempt in range(max_vision_retries + 1):
+        try:
+            gate3_fn(images_map, beats, run_vision_audit=True)
+            return images_map
+        except Exception as vis_err:
+            if "Gate3-Vision" not in str(vis_err) or vision_attempt >= max_vision_retries:
+                raise
+
+            next_round = vision_attempt + 1
+            bad_beats = list(getattr(vis_err, "failed_beats", None) or [])
+            if not bad_beats or next_round == max_vision_retries:
+                # On final fallback retry, allow refreshing any weak scene cleanly if bad_beats wasn't narrow
+                bad_beats = bad_beats or [int(b.get("beat_number", i + 1)) for i, b in enumerate(beats)]
+
+            log_print(
+                f"🔄 [Stage 3 Candidate Retry {next_round}/{max_vision_retries}] Gate3-Vision flagged "
+                f"scenes {bad_beats} ({vis_err}). Fetching next ranked candidates / broadened queries..."
+            )
+            if tracker is not None:
+                tracker.record_model_failure("Gate3-Vision", str(vis_err)[:65])
+
+            for bn in bad_beats:
+                if bn in images_map:
+                    images_map[bn].unlink(missing_ok=True)
+
+            prev_alt = os.getenv("FORCE_IMAGE_ALT_TIER")
+            if next_round >= max_vision_retries:
+                # On the final retry round, prefer AI/HF Spaces/alt tier over stock sources that kept mismatching
+                os.environ["FORCE_IMAGE_ALT_TIER"] = "true"
+            try:
+                generate_all_beat_images(
+                    beats,
+                    ep_num,
+                    preserve_used_ids=True,
+                    retry_round=next_round,
+                    target_beats=bad_beats,
+                )
+            finally:
+                if prev_alt is None:
+                    os.environ.pop("FORCE_IMAGE_ALT_TIER", None)
+                else:
+                    os.environ["FORCE_IMAGE_ALT_TIER"] = prev_alt
+
+            audit_visual_fn(beats, public_dir)
+            images_map = _build_map()
+
+    return images_map
