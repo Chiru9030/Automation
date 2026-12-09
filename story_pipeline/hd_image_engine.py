@@ -756,15 +756,28 @@ def generate_unsplash_hd(
 
     try:
         query = _build_unsplash_query(prompt, narration=narration, search_query=search_query, beat_num=beat_num)
-        q_enc = urllib.parse.quote(query)
-        api_url = (
-            f"https://api.unsplash.com/search/photos?query={q_enc}&orientation=portrait"
-            f"&content_filter=high&per_page=10&client_id={access_key}"
-        )
-        req = urllib.request.Request(api_url, headers={"User-Agent": "AutonomousShortsPipeline/2.0"})
-        with urllib.request.urlopen(req, timeout=12, context=_SSL_CONTEXT) as resp:
-            payload = json.loads(resp.read().decode("utf-8"))
-        results = payload.get("results") or []
+        results: list[dict] = []
+        search_attempts = [
+            (query, "&orientation=portrait"),
+            (query, ""),
+            (" ".join(query.split()[:2]), ""),
+        ]
+        for q_try, orient_param in search_attempts:
+            if not q_try or len(q_try.strip()) < 3:
+                continue
+            q_enc = urllib.parse.quote(q_try)
+            api_url = (
+                f"https://api.unsplash.com/search/photos?query={q_enc}{orient_param}"
+                f"&content_filter=high&per_page=10&client_id={access_key}"
+            )
+            req = urllib.request.Request(api_url, headers={"User-Agent": "AutonomousShortsPipeline/2.0"})
+            with urllib.request.urlopen(req, timeout=12, context=_SSL_CONTEXT) as resp:
+                payload = json.loads(resp.read().decode("utf-8"))
+            cand_res = payload.get("results") or []
+            if cand_res:
+                results = cand_res
+                query = q_try
+                break
         if not results:
             return False
 

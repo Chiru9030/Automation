@@ -210,6 +210,12 @@ class Gen2UpgradeTests(unittest.TestCase):
         q = _build_unsplash_query("", search_query="AI neural network data")
         self.assertNotIn(" ai ", f" {q.lower()} ")
 
+    def test_wikimedia_filters_broadcast_talking_heads(self) -> None:
+        from story_pipeline.text_to_video_engine import _is_clean_broll_title
+        self.assertFalse(_is_clean_broll_title("file:jill malandrino - stock exchange correspondent.webm"))
+        self.assertFalse(_is_clean_broll_title("file:libreoffice conference talk.webm"))
+        self.assertTrue(_is_clean_broll_title("file:time-lapse milky way observatory telescope.webm"))
+
 
 if __name__ == "__main__":
     unittest.main()

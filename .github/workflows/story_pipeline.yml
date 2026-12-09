@@ -106,15 +106,47 @@ jobs:
         run: npm install --prefer-offline --no-audit
 
       - name: Unpack Social Media Auth Tokens (If provided)
+        env:
+          YOUTUBE_TOKENS_SECRET: ${{ secrets.YOUTUBE_TOKENS }}
+          IG_SESSION_SECRET: ${{ secrets.IG_SESSION }}
         run: |
-          if [ -n "${{ secrets.YOUTUBE_TOKENS }}" ]; then
-            echo '${{ secrets.YOUTUBE_TOKENS }}' > youtube_tokens.json
-            echo "✅ Configured YouTube OAuth token"
-          fi
-          if [ -n "${{ secrets.IG_SESSION }}" ]; then
-            echo '${{ secrets.IG_SESSION }}' > instagram_session.json
-            echo "✅ Configured Instagram session"
-          fi
+          python3 - <<'PY'
+          import base64, json, os
+          from pathlib import Path
+
+          yt_raw = (os.getenv("YOUTUBE_TOKENS_SECRET") or "").strip()
+          if yt_raw:
+              if len(yt_raw) >= 2 and yt_raw[0] == yt_raw[-1] and yt_raw[0] in ("'", '"') and not yt_raw.startswith('{"'):
+                  yt_raw = yt_raw[1:-1].strip()
+              parsed = None
+              for cand in (yt_raw,):
+                  try:
+                      parsed = json.loads(cand)
+                      break
+                  except Exception:
+                      pass
+                  try:
+                      dec = base64.b64decode(cand).decode("utf-8", errors="ignore").strip()
+                      parsed = json.loads(dec)
+                      break
+                  except Exception:
+                      pass
+              if isinstance(parsed, dict):
+                  Path("youtube_tokens.json").write_text(json.dumps(parsed), encoding="utf-8")
+                  print(f"✅ Configured YouTube OAuth JSON (keys={sorted(parsed.keys())})")
+              else:
+                  Path("youtube_tokens.json").write_text(yt_raw, encoding="utf-8")
+                  print(
+                      f"⚠️ YOUTUBE_TOKENS is not valid JSON (len={len(yt_raw)}, "
+                      f"starts_brace={yt_raw.startswith('{')}, has_refresh_prefix={yt_raw.startswith('1//')}) "
+                      "— run: python3 generate_tokens.py --youtube --push-gh"
+                  )
+
+          ig_raw = (os.getenv("IG_SESSION_SECRET") or "").strip()
+          if ig_raw:
+              Path("instagram_session.json").write_text(ig_raw, encoding="utf-8")
+              print("✅ Configured Instagram session")
+          PY
 
       - name: Run Autonomous Story Pipeline
         env:

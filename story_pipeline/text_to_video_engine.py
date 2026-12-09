@@ -764,8 +764,21 @@ def _extract_broll_query_variants(scene: dict) -> list[list[str]]:
     return variants
 
 
+_BROLL_BANNED_TERMS = (
+    "interview", "correspondent", "africa 54", "voa", "c-span", "conference",
+    "fosdem", "wikimania", "libreoffice", "speech", "lecture", "panel", "debate",
+    "press", "briefing", "podcast", "webcam", "vlog", "anchor", "parliament",
+    "senate", "congress", "newsroom", "tedx", "keynote", "talk", "symposium",
+    "ceremony", "press conference", "announcement",
+)
+
+
+def _is_clean_broll_title(title_low: str) -> bool:
+    return not any(term in title_low for term in _BROLL_BANNED_TERMS)
+
+
 def _try_wikimedia_video(scene: dict, target_duration: float, output_path: Path) -> bool:
-    """Zero-key Wikimedia Commons public-domain video search (progressive 3->2 noun fallback)."""
+    """Zero-key Wikimedia Commons public-domain HD B-roll search (strictly no talking-head TV clips)."""
     if not _CIRCUIT["wikimedia_video"]:
         return False
     variants = _extract_broll_query_variants(scene)
@@ -779,9 +792,9 @@ def _try_wikimedia_video(scene: dict, target_duration: float, output_path: Path)
                 "generator": "search",
                 "gsrsearch": f"filetype:video {query}",
                 "gsrnamespace": "6",
-                "gsrlimit": "4",
+                "gsrlimit": "6",
                 "prop": "videoinfo",
-                "viprop": "url|mime|duration|size",
+                "viprop": "url|mime|duration|size|dimensions",
                 "format": "json",
             })
             req = urllib.request.Request(url, headers={"User-Agent": HEADERS_JSON["User-Agent"]})
@@ -789,10 +802,16 @@ def _try_wikimedia_video(scene: dict, target_duration: float, output_path: Path)
                 pages = (json.loads(resp.read().decode("utf-8")).get("query") or {}).get("pages") or {}
             for page in pages.values():
                 title_low = str(page.get("title", "")).lower()
+                if not _is_clean_broll_title(title_low):
+                    continue
                 hits = sum(1 for w in q_words if w in title_low)
                 if hits < 1:
                     continue
                 vi = (page.get("videoinfo") or [{}])[0]
+                vw = int(vi.get("width") or 0)
+                vh = int(vi.get("height") or 0)
+                if max(vw, vh) < 960:
+                    continue
                 if int(vi.get("size") or 0) > 45_000_000:
                     continue
                 vid_url = vi.get("url")
@@ -828,7 +847,7 @@ def _try_archive_video(scene: dict, target_duration: float, output_path: Path) -
                 "q": f"({query}) AND mediatype:movies AND format:h.264",
                 "fl[]": "identifier,title",
                 "sort[]": "downloads desc",
-                "rows": "4",
+                "rows": "6",
                 "output": "json",
             })
             req = urllib.request.Request(search_url, headers={"User-Agent": HEADERS_JSON["User-Agent"]})
@@ -837,7 +856,7 @@ def _try_archive_video(scene: dict, target_duration: float, output_path: Path) -
             for doc in docs:
                 ident = doc.get("identifier")
                 title_low = str(doc.get("title", "")).lower()
-                if not ident or not any(w in title_low for w in q_words):
+                if not ident or not _is_clean_broll_title(title_low) or not any(w in title_low for w in q_words):
                     continue
                 meta_url = f"https://archive.org/metadata/{urllib.parse.quote(str(ident))}/files"
                 with urllib.request.urlopen(urllib.request.Request(meta_url, headers={"User-Agent": HEADERS_JSON["User-Agent"]}), timeout=10, context=_SSL_CONTEXT) as mr:
