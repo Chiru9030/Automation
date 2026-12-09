@@ -188,7 +188,7 @@ def compile_kinetic_subtitles(
         top_hook_banner = beats[0].get("top_hook_banner") or beats[0].get("banner") or ""
 
     # Clean borderless gold-accent headline badge (replaces clunky opaque black BorderStyle=3 slab)
-    banner_style = "Style: TopHookBanner,Anton,56,&H0000E5FF,&H00FFFFFF,&H00000000,&HB8000000,0,0,0,0,100,100,2,0,1,7,3,8,55,55,88,1\n"
+    banner_style = "Style: TopHookBanner,Anton,56,&H0000E5FF,&H00FFFFFF,&H55080A12,&H77000000,0,0,0,0,100,100,2,0,3,14,2,8,55,55,88,1\n"
     riddle_style = "Style: RiddleCard,Anton,46,&H00FFFFFF,&H00FFFFFF,&H00000000,&HCC101018,0,0,0,0,100,100,2,0,1,6,3,5,30,30,0,1\n"
 
     upcoming_col = preset.get("upcoming", "&H00B8C2D4&")

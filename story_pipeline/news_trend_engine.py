@@ -113,6 +113,28 @@ def _load_history_state() -> tuple[int, list[str]]:
         return 1, []
 
 
+def _is_topic_duplicate(candidate: str, used_topics: list[str]) -> bool:
+    import re
+    cand_low = (candidate or "").lower().strip()
+    if not cand_low:
+        return True
+    stop = {"what", "when", "where", "which", "while", "with", "that", "this", "from", "into", "just", "most", "more", "about", "after", "before", "earth", "secret", "hidden", "scientists", "inside", "shocking", "happens"}
+    cand_tokens = {t for t in re.findall(r"[a-z0-9]{3,}", cand_low) if t not in stop}
+    for u in used_topics or []:
+        u_low = (u or "").lower().strip()
+        if not u_low:
+            continue
+        if cand_low == u_low or cand_low in u_low or u_low in cand_low:
+            return True
+        u_tokens = {t for t in re.findall(r"[a-z0-9]{3,}", u_low) if t not in stop}
+        if cand_tokens and u_tokens:
+            overlap = len(cand_tokens & u_tokens)
+            union = len(cand_tokens | u_tokens)
+            if union > 0 and (overlap / union) >= 0.55 and overlap >= 3:
+                return True
+    return False
+
+
 def generate_news_grounded_topic(
     used_topics: Optional[list[str]] = None,
     fallback_pool: Optional[list[dict]] = None,
@@ -124,6 +146,8 @@ def generate_news_grounded_topic(
     ep_num, history_used = _load_history_state()
     if used_topics is None:
         used_topics = history_used
+    else:
+        used_topics = list(dict.fromkeys(list(used_topics) + list(history_used)))
 
     log_print("🔍 [NewsEngine] Scraping live trending science & tech headlines...")
     headlines = scrape_trending_headlines(max_sources=5)
@@ -144,14 +168,12 @@ def generate_news_grounded_topic(
         + f"\n\n═══ SELF-TRAINING GUIDANCE ═══\n{learned_ctx}\n"
     )
 
-    used_lower = {u.lower().strip() for u in (used_topics or [])}
-
     def _validate_topic(d: dict) -> None:
         t = (d.get("topic") or "").strip()
         if len(t) < 12:
             raise ValueError("Topic too short or missing")
-        if t.lower() in used_lower or any(t.lower() in u for u in used_lower):
-            raise ValueError(f"Topic already used: {t}")
+        if _is_topic_duplicate(t, used_topics or []):
+            raise ValueError(f"Topic already used or near-duplicate: {t}")
 
     try:
         data, provider = route_json_completion(

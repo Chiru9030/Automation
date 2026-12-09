@@ -54,20 +54,15 @@ jobs:
 
     steps:
       - name: Checkout Repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Set up Python 3.12
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: '3.12'
           cache: 'pip'
-
-      - name: Set up Node.js 22
-        uses: actions/setup-node@v4
-        with:
-          node-version: '22'
 
       - name: Set up FFmpeg
         uses: FedericoCarboni/setup-ffmpeg@v3
@@ -79,7 +74,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends fonts-liberation fonts-dejavu-core || true
 
       - name: Cache Python Dependencies
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         id: pip-cache
         with:
           path: ~/.cache/pip
@@ -87,23 +82,20 @@ jobs:
           restore-keys: |
             pip-${{ runner.os }}-
 
+      - name: Cache Hugging Face Models
+        uses: actions/cache@v6
+        id: hf-cache
+        with:
+          path: ~/.cache/huggingface
+          key: hf-${{ runner.os }}-${{ hashFiles('story_pipeline/text_to_video_engine.py') }}
+          restore-keys: |
+            hf-${{ runner.os }}-
+
       - name: Install Python Requirements
         run: |
           pip install --upgrade pip
           pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
           pip install -r requirements.txt
-
-      - name: Cache Node Modules
-        id: npm-cache
-        uses: actions/cache@v4
-        with:
-          path: video-app/node_modules
-          key: npm-${{ runner.os }}-${{ hashFiles('video-app/package.json') }}
-
-      - name: Install Remotion NPM Packages
-        if: steps.npm-cache.outputs.cache-hit != 'true'
-        working-directory: ./video-app
-        run: npm install --prefer-offline --no-audit
 
       - name: Unpack Social Media Auth Tokens (If provided)
         env:
@@ -150,6 +142,7 @@ jobs:
 
       - name: Run Autonomous Story Pipeline
         env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           VEO_API_KEY: ${{ secrets.VEO_API_KEY }}
           NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
@@ -178,19 +171,19 @@ jobs:
 
       - name: Upload Generated Video Artifact
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: story-episode-mp4
           path: video-app/out/**/*.mp4
-          retention-days: 1
+          retention-days: 2
 
       - name: Upload Generated Thumbnail Artifact
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: story-thumbnail-jpg
           path: video-app/out/**/*.jpg
-          retention-days: 1
+          retention-days: 2
 
       - name: Prune Stale GitHub Artifacts (Quota Shield)
         if: always()
@@ -199,12 +192,25 @@ jobs:
         run: |
           python3 -c "
           import subprocess, json
+          from pathlib import Path
+          pinned_runs = set()
+          bq = Path('story_pipeline/backlog_queue.json')
+          if bq.exists():
+              try:
+                  for item in json.loads(bq.read_text()).get('queue', []):
+                      if item.get('run_id'):
+                          pinned_runs.add(str(item['run_id']))
+              except Exception:
+                  pass
           try:
               out = subprocess.check_output(['gh', 'api', 'repos/${{ github.repository }}/actions/artifacts', '--paginate'], text=True)
               data = json.loads(out)
               artifacts = data.get('artifacts', [])
-              if len(artifacts) > 4:
-                  for art in artifacts[4:]:
+              if len(artifacts) > 6:
+                  for art in artifacts[6:]:
+                      run_id = str((art.get('workflow_run') or {}).get('id') or '')
+                      if run_id and run_id in pinned_runs:
+                          continue
                       art_id = art['id']
                       subprocess.run(['gh', 'api', '-X', 'DELETE', f'repos/${{ github.repository }}/actions/artifacts/{art_id}'], check=False)
                       print(f'Purged historical artifact {art_id} ({art.get(\"name\")})')

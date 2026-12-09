@@ -65,6 +65,8 @@ _SD_TURBO_PIPE = None
 _SD_TURBO_LOCK = threading.Lock()
 _USED_UNSPLASH_IDS: set[str] = set()
 _USED_NASA_IDS: set[str] = set()
+_USED_OPENVERSE_IDS: set[str] = set()
+_OPENVERSE_ACTIVE = True
 _IMAGE_META_LOCK = threading.Lock()
 _IMAGE_META: dict[str, tuple[str, str]] = {}
 
@@ -602,7 +604,7 @@ def generate_sd_turbo_local(
     return False
 
 
-_POLLINATIONS_IMAGE_ACTIVE = True
+_POLLINATIONS_IMAGE_ACTIVE = os.getenv("ENABLE_POLLINATIONS_IMAGES", "false").lower() in ("true", "1", "yes")
 
 
 def _strip_corner_and_save(temp_raw: Path, output_path: Path) -> bool:
@@ -819,6 +821,99 @@ def generate_unsplash_hd(
     return False
 
 
+def generate_openverse_hd(
+    prompt: str,
+    output_path: Path,
+    beat_num: int = 1,
+    narration: str = "",
+    search_query: str = "",
+) -> bool:
+    """Zero-API-key Openverse CC0 / public-domain high-res photography adapter for 3D parallax."""
+    global _OPENVERSE_ACTIVE
+    if not _OPENVERSE_ACTIVE:
+        return False
+
+    ban_words = (
+        "letter", "typography", "alphabet", "font", "poster", "logo", "quote",
+        "diagram", "chart", "infographic", "watermark", "mockup", "clipart", "icon",
+    )
+    try:
+        query = _build_unsplash_query(prompt, narration=narration, search_query=search_query, beat_num=beat_num)
+        results: list[dict] = []
+        for q_try in (query, " ".join(query.split()[:2])):
+            if not q_try or len(q_try.strip()) < 3:
+                continue
+            api_url = (
+                "https://api.openverse.org/v1/images/?"
+                + urllib.parse.urlencode({
+                    "q": q_try,
+                    "license_type": "commercial,modification",
+                    "mature": "false",
+                    "page_size": "12",
+                })
+            )
+            req = urllib.request.Request(
+                api_url,
+                headers={"User-Agent": "AutonomousShortsPipeline/2.0 (Educational Science Shorts)"},
+            )
+            with urllib.request.urlopen(req, timeout=12, context=_SSL_CONTEXT) as resp:
+                payload = json.loads(resp.read().decode("utf-8"))
+            cand_res = payload.get("results") or []
+            if cand_res:
+                results = cand_res
+                query = q_try
+                break
+        if not results:
+            return False
+
+        for item in results:
+            img_id = str(item.get("id") or "")
+            if img_id and img_id in _USED_OPENVERSE_IDS:
+                continue
+            w = int(item.get("width") or 0)
+            h = int(item.get("height") or 0)
+            if (w and w < 600) or (h and h < 600):
+                continue
+            title_txt = str(item.get("title") or "")
+            if any(b in title_txt.lower() for b in ban_words):
+                continue
+            img_url = item.get("url")
+            if not img_url or not str(img_url).lower().startswith("http"):
+                continue
+            temp_raw = output_path.with_suffix(".openverse.jpg")
+            try:
+                with urllib.request.urlopen(
+                    urllib.request.Request(str(img_url), headers={"User-Agent": "AutonomousShortsPipeline/2.0"}),
+                    timeout=18,
+                    context=_SSL_CONTEXT,
+                ) as ir:
+                    temp_raw.write_bytes(ir.read())
+                with Image.open(temp_raw) as im:
+                    im_std = standardize_to_1080x1920(im.convert("RGB"))
+                    im_std.save(output_path, "JPEG", quality=95)
+            except Exception as dl_exc:
+                log_recoverable_error("hd_image_engine.openverse_dl", dl_exc)
+                continue
+            finally:
+                temp_raw.unlink(missing_ok=True)
+            if output_path.exists() and output_path.stat().st_size > 25_000:
+                if img_id:
+                    _USED_OPENVERSE_IDS.add(img_id)
+                _record_image_meta(output_path, "openverse", title_txt or query)
+                log_print(f"[IMAGE-ENGINE] [Openverse CC0] Clean photography fetched for '{query}' -> {output_path.name}")
+                try:
+                    from story_pipeline.telegram_notifier import RUN_TRACKER
+                    RUN_TRACKER.record_stage_model("Visuals", "Openverse CC0", is_backup=True, retries=0)
+                except Exception as _exc:
+                    log_recoverable_error("story_pipeline/hd_image_engine.py:openverse_tracker", _exc)
+                return True
+    except Exception as exc:
+        if "403" in str(exc) or "429" in str(exc):
+            _OPENVERSE_ACTIVE = False
+        log_recoverable_error("hd_image_engine.openverse", exc)
+    return False
+
+
 def generate_hd_image(
     prompt: str,
     output_path: Path,
@@ -832,7 +927,7 @@ def generate_hd_image(
     output_path.parent.mkdir(parents=True, exist_ok=True)
     enriched = enrich_prompt(prompt, style_hint=style_hint)
 
-    # 1. Primary Cloud AI Tier: Pollinations Free Clean Engine
+    # 1. Optional Pollinations (disabled by default due to 402 payment wall)
     if generate_pollinations_clean(enriched, output_path, seed=seed):
         return output_path
 
@@ -848,10 +943,12 @@ def generate_hd_image(
         if generate_nasa_hd(prompt, output_path, beat_num=beat_num, narration=narration, search_query=search_query):
             return output_path
 
-    # 3. For real-world documentaries when Unsplash key exists, crisp photography preserves ZeroGPU quota for I2V video
-    prefer_unsplash = has_unsplash and (not is_unreal_fantasy) and (not alt_mode)
-    if prefer_unsplash:
-        if generate_unsplash_hd(prompt, output_path, beat_num=beat_num, narration=narration, search_query=search_query):
+    # 3. For real-world documentaries, Unsplash -> Zero-key Openverse CC0 photography preserves ZeroGPU quota for I2V video
+    prefer_stock = (not is_unreal_fantasy) and (not alt_mode)
+    if prefer_stock:
+        if has_unsplash and generate_unsplash_hd(prompt, output_path, beat_num=beat_num, narration=narration, search_query=search_query):
+            return output_path
+        if generate_openverse_hd(prompt, output_path, beat_num=beat_num, narration=narration, search_query=search_query):
             return output_path
         if generate_flux_hf_space(prompt, output_path, seed=seed):
             return output_path
@@ -860,9 +957,11 @@ def generate_hd_image(
     else:
         if generate_flux_hf_space(prompt, output_path, seed=seed):
             return output_path
+        if generate_openverse_hd(prompt, output_path, beat_num=beat_num, narration=narration, search_query=search_query):
+            return output_path
         if generate_sd_turbo_local(prompt, output_path, seed=seed, narration=narration, search_query=search_query):
             return output_path
-        if generate_unsplash_hd(prompt, output_path, beat_num=beat_num, narration=narration, search_query=search_query):
+        if has_unsplash and generate_unsplash_hd(prompt, output_path, beat_num=beat_num, narration=narration, search_query=search_query):
             return output_path
 
     # Hard Failure: Zero-upload safety guard strictly prohibits fake or missing images!
@@ -956,6 +1055,7 @@ def generate_all_beat_images(beats: list[dict], episode_num: int) -> list[dict]:
     """Generates enhanced visuals for all scenes/beats concurrently with active quality auditing."""
     _USED_UNSPLASH_IDS.clear()
     _USED_NASA_IDS.clear()
+    _USED_OPENVERSE_IDS.clear()
     PUBLIC_IMAGES_DIR.mkdir(parents=True, exist_ok=True)
     log_print(f"\n🎨 [Image Engine] Batch-generating {len(beats)} rapid-cut scene visuals...")
 

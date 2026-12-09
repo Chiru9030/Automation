@@ -41,6 +41,7 @@ PUBLIC_SFX_DIR = PUBLIC_DIR / "sfx"
 DATA_JSON_PATH = VIDEO_APP_DIR / "src" / "storyData.json"
 OUTPUT_DIR = VIDEO_APP_DIR / "out"
 
+from prompts.script_prompts import clip_clean_words as _clip_words
 from story_pipeline.story_extractor import (
     extract_next_story_slice,
     load_history,
@@ -60,7 +61,7 @@ from story_pipeline.quota_planner import (
     record_render_stats,
     record_youtube_upload,
 )
-from story_pipeline.self_trainer import learn_from_rejection, record_episode_outcome
+from story_pipeline.self_trainer import learn_from_rejection, load_learned_rules, record_episode_outcome
 from story_pipeline.strict_auditor_v2 import (
     AuditFailure as AuditFailureV2,
     gate1_script_structure,
@@ -97,6 +98,7 @@ from story_pipeline.backlog_publisher import (
     enqueue_backlog_episode,
     get_pending_backlog,
     dequeue_backlog_episode,
+    restore_backlog_artifacts,
 )
 from story_pipeline.storage_cleaner import cleanup_storage
 from story_pipeline.training_pipeline import auto_heal_pipeline_state, trigger_failure_training
@@ -202,6 +204,8 @@ def process_next_story(custom_topic: str | None = None, publish: bool = True) ->
                         "episode": queued_ep,
                         "reason": quota_msg,
                     }
+                if not vid_p.exists():
+                    vid_p, thumb_p = restore_backlog_artifacts(item, OUTPUT_DIR)
                 if vid_p.exists():
                     log_print(f"\n📦 [Backlog Queue Engine] Publishing queued Episode #{queued_ep}: '{item.get('title')}'")
                     yt_res = upload_to_youtube(
@@ -301,7 +305,16 @@ def process_next_story(custom_topic: str | None = None, publish: bool = True) ->
         else:
             log_print("\n💡 [Stage 1/8] Generating trending-news viral topic (Gen-2 News + Self-Trained Engine)...")
             history_tmp = load_history()
-            used_list = list(dict.fromkeys(history_tmp.get("used_topics", []) + history_tmp.get("generated_topics", [])))
+            backlog_topics = [b.get("title", "") for b in get_pending_backlog() if b.get("title")]
+            best_topics = [b.get("topic", "") for b in load_learned_rules().get("best_episodes", []) if b.get("topic")]
+            used_list = list(
+                dict.fromkeys(
+                    history_tmp.get("used_topics", [])
+                    + history_tmp.get("generated_topics", [])
+                    + backlog_topics
+                    + best_topics
+                )
+            )
             try:
                 topic_data = generate_news_grounded_topic(used_topics=used_list)
             except Exception as e_news:
@@ -615,13 +628,6 @@ def process_next_story(custom_topic: str | None = None, publish: bool = True) ->
             chapter_title,
             flags=re.IGNORECASE,
         ).strip("?!. ")
-        def _clip_words(txt: str, limit: int) -> str:
-            t = (txt or "").strip("?!.,: ")
-            if len(t) <= limit:
-                return t
-            cut = t[:limit].rsplit(" ", 1)[0].strip("?!.,: ")
-            return cut or t[:limit].strip()
-
         clean_concept = (clean_concept[:1].upper() + clean_concept[1:]) if clean_concept else chapter_title
         suffix = f" (Ep {ep_num}) #shorts"
         short_chapter = _clip_words(chapter_title, 94 - len(suffix))
@@ -696,6 +702,7 @@ def process_next_story(custom_topic: str | None = None, publish: bool = True) ->
                     thumbnail_path=str(thumb_path),
                     duration=cert["duration"],
                     size_mb=cert["size_mb"],
+                    run_id=os.getenv("GITHUB_RUN_ID", ""),
                 )
                 return {
                     "status": "QUOTA_POSTPONED",
@@ -734,6 +741,7 @@ def process_next_story(custom_topic: str | None = None, publish: bool = True) ->
                     thumbnail_path=str(thumb_path),
                     duration=cert["duration"],
                     size_mb=cert["size_mb"],
+                    run_id=os.getenv("GITHUB_RUN_ID", ""),
                 )
                 if yt_res.startswith("[QUOTA_EXCEEDED]"):
                     notify_quota_exceeded(

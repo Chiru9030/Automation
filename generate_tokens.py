@@ -45,7 +45,11 @@ def generate_youtube_tokens(push_gh: bool = False) -> bool:
             log_print(f"   Make sure 'http://localhost:{port}/' is listed in Authorized redirect URIs in Google Cloud Console")
             log_print("   AND publish the OAuth Consent Screen to 'In production' so refresh tokens do not expire after 7 days.\n")
 
-        scopes = ["https://www.googleapis.com/auth/youtube.upload"]
+        scopes = [
+            "https://www.googleapis.com/auth/youtube.upload",
+            "https://www.googleapis.com/auth/youtube.force-ssl",
+            "https://www.googleapis.com/auth/yt-analytics.readonly",
+        ]
         flow = InstalledAppFlow.from_client_config(client_config, scopes)
         credentials = flow.run_local_server(port=(port if client_type == "web" else 0), access_type="offline", prompt="consent")
 

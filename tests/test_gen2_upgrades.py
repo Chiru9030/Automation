@@ -102,6 +102,9 @@ class Gen2UpgradeTests(unittest.TestCase):
         self.assertIn("(2 retries)", report)
         self.assertIn("https://youtube.com/shorts/abc123XYZ", report)
         self.assertIn("Paid tier required (402)", report)
+        self.assertIn("<blockquote expandable>", report)
+        self.assertIn("Nemotron-120B", report)
+        self.assertIn("Gemini-3.5F", report)
         self.assertIn("LVL ", report)
         self.assertIn("Quest ", report)
         self.assertEqual(_humanize_reason("invalid_grant: Token has been expired or revoked"), "YouTube OAuth token expired")
@@ -117,11 +120,154 @@ class Gen2UpgradeTests(unittest.TestCase):
             dummy_mp4.write_bytes(b"0" * 100)
             with patch.dict("os.environ", {"TELEGRAM_BOT_TOKEN": "tok", "TELEGRAM_CHAT_ID": "chat"}), \
                  patch.object(telegram_notifier, "send_telegram_video") as mock_vid, \
+                 patch.object(telegram_notifier, "send_telegram_photo") as mock_photo, \
                  patch.object(telegram_notifier, "send_telegram_message", return_value=True) as mock_msg:
                 ok = telegram_notifier.send_unified_telegram_dispatch(video_path=dummy_mp4)
                 self.assertTrue(ok)
                 mock_vid.assert_not_called()
+                mock_photo.assert_not_called()
                 mock_msg.assert_called_once()
+
+    def test_telegram_dispatch_sends_preview_when_unpublished_artifacts(self) -> None:
+        from unittest.mock import patch
+        from story_pipeline import telegram_notifier
+
+        with tempfile.TemporaryDirectory() as tmp:
+            small_mp4 = pathlib.Path(tmp) / "story_episode_102.mp4"
+            small_mp4.write_bytes(b"0" * 2048)
+            telegram_notifier.RUN_TRACKER.reset()
+            telegram_notifier.RUN_TRACKER.set_topic("Saved artifact preview", 102)
+            telegram_notifier.RUN_TRACKER.status = "QUOTA_EXCEEDED"
+            telegram_notifier.RUN_TRACKER.set_metrics(34.0, 12.0, "Quota Exceeded (Saved in Artifacts)")
+
+            with patch.dict("os.environ", {
+                "TELEGRAM_BOT_TOKEN": "tok",
+                "TELEGRAM_CHAT_ID": "chat",
+                "GITHUB_RUN_ID": "998877",
+                "GITHUB_REPOSITORY": "Chiru9030/Automation",
+                "GITHUB_SERVER_URL": "https://github.com",
+            }), patch.object(telegram_notifier, "send_telegram_video", return_value=True) as mock_vid, \
+               patch.object(telegram_notifier, "send_telegram_photo") as mock_photo:
+                ok = telegram_notifier.send_unified_telegram_dispatch(video_path=small_mp4)
+                self.assertTrue(ok)
+                mock_vid.assert_called_once()
+                mock_photo.assert_not_called()
+                sent_caption = mock_vid.call_args[0][1]
+                self.assertIn("https://github.com/Chiru9030/Automation/actions/runs/998877", sent_caption)
+
+            big_mp4 = pathlib.Path(tmp) / "story_episode_103.mp4"
+            with open(big_mp4, "wb") as f:
+                f.truncate(46_000_000)
+            thumb = pathlib.Path(tmp) / "thumbnail_episode_103_C.jpg"
+            thumb.write_bytes(b"jpgdata")
+            telegram_notifier.RUN_TRACKER.reset()
+            telegram_notifier.RUN_TRACKER.set_topic("Oversized artifact photo fallback", 103)
+            telegram_notifier.RUN_TRACKER.status = "AUTH_REQUIRED"
+            telegram_notifier.RUN_TRACKER.set_metrics(34.0, 46.0, "OAuth Refresh Needed")
+
+            with patch.dict("os.environ", {"TELEGRAM_BOT_TOKEN": "tok", "TELEGRAM_CHAT_ID": "chat"}), \
+                 patch.object(telegram_notifier, "send_telegram_video") as mock_vid2, \
+                 patch.object(telegram_notifier, "send_telegram_photo", return_value=True) as mock_photo2:
+                ok2 = telegram_notifier.send_unified_telegram_dispatch(video_path=big_mp4)
+                self.assertTrue(ok2)
+                mock_vid2.assert_not_called()
+                mock_photo2.assert_called_once()
+                self.assertEqual(mock_photo2.call_args[0][0], thumb)
+
+    def test_clip_words_strips_dangling_tails(self) -> None:
+        from prompts.script_prompts import clip_clean_words
+        clipped = clip_clean_words("Secret Inside Jupiter's Great Red Spot At Dawn", 25)
+        self.assertEqual(clipped, "Secret Inside Jupiter")
+        clipped_prep = clip_clean_words("Why Oceans Glow At Night During Storms", 22)
+        self.assertEqual(clipped_prep, "Why Oceans Glow")
+        runner_src = (pathlib.Path(__file__).resolve().parent.parent / "story_runner.py").read_text(encoding="utf-8")
+        self.assertIn("clip_clean_words as _clip_words", runner_src)
+
+    def test_topic_deduplication_catches_paraphrases(self) -> None:
+        from story_pipeline.news_trend_engine import _is_topic_duplicate
+        used = ["NASA Parker Probe Flies Inside Sun Outer Corona"]
+        self.assertTrue(_is_topic_duplicate("How NASA Parker Probe Touched Sun Outer Corona", used))
+        self.assertFalse(_is_topic_duplicate("Why Deep Ocean Trenches Glow Green", used))
+
+    def test_backlog_artifact_restore_downloads_missing_files(self) -> None:
+        from unittest.mock import patch
+        from story_pipeline.backlog_publisher import restore_backlog_artifacts
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = pathlib.Path(tmp) / "out"
+            item = {
+                "episode_num": 88,
+                "video_path": str(out_dir / "story_episode_88.mp4"),
+                "thumbnail_path": str(out_dir / "thumbnail_episode_88_C.jpg"),
+                "run_id": "12345678",
+                "artifact_mp4": "story-episode-mp4",
+                "artifact_thumb": "story-thumbnail-jpg",
+            }
+
+            def _fake_run(cmd, **kwargs):
+                out_dir.mkdir(parents=True, exist_ok=True)
+                (out_dir / "story_episode_88.mp4").write_bytes(b"mp4")
+                (out_dir / "thumbnail_episode_88_C.jpg").write_bytes(b"jpg")
+                return None
+
+            with patch("shutil.which", return_value="/usr/local/bin/gh"), \
+                 patch("subprocess.run", side_effect=_fake_run) as mock_sub:
+                vid_p, thumb_p = restore_backlog_artifacts(item, out_dir)
+                self.assertTrue(vid_p.exists())
+                self.assertTrue(thumb_p.exists())
+                self.assertGreaterEqual(mock_sub.call_count, 1)
+
+    def test_nasa_anchor_rejects_off_domain_moon_launchpad_footage(self) -> None:
+        from story_pipeline.text_to_video_engine import _derive_anchor_tokens, _nasa_title_matches_anchor
+        anchors = _derive_anchor_tokens("Solar Flare Plasma Torus")
+        scene = {"episode_anchor_tokens": anchors, "search_query": "solar flare corona"}
+        self.assertFalse(_nasa_title_matches_anchor("artemis ii sls launchpad lunar rollout", scene))
+        self.assertTrue(_nasa_title_matches_anchor("sdo captures massive solar flare coronal ejection", scene))
+
+    def test_openverse_hd_downloads_commercial_image(self) -> None:
+        import io
+        from unittest.mock import Mock, patch
+        from PIL import Image
+        from story_pipeline import hd_image_engine
+
+        buf = io.BytesIO()
+        Image.new("RGB", (1400, 900), color=(40, 90, 140)).save(buf, format="JPEG")
+        img_bytes = buf.getvalue()
+
+        api_resp = Mock(status_code=200)
+        api_resp.json.return_value = {
+            "results": [
+                {
+                    "id": "ov-test-1",
+                    "url": "https://example.com/observatory.jpg",
+                    "width": 1400,
+                    "height": 900,
+                    "license": "cc0",
+                    "title": "Deep sky telescope dome",
+                }
+            ]
+        }
+        img_resp = Mock(status_code=200, content=img_bytes)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out_img = pathlib.Path(tmp) / "ov.jpg"
+            hd_image_engine._USED_OPENVERSE_IDS.clear()
+            with patch("requests.get", side_effect=[api_resp, img_resp]):
+                ok = hd_image_engine.generate_openverse_hd("observatory dome stars", out_img, search_query="observatory stars")
+                self.assertTrue(ok)
+                self.assertTrue(out_img.exists())
+                with Image.open(out_img) as im:
+                    self.assertEqual(im.size, (1080, 1920))
+
+    def test_generate_tokens_and_subtitle_banner_pill(self) -> None:
+        tok_src = (pathlib.Path(__file__).resolve().parent.parent / "generate_tokens.py").read_text(encoding="utf-8")
+        self.assertIn("youtube.force-ssl", tok_src)
+        self.assertIn("yt-analytics.readonly", tok_src)
+        fast_src = (pathlib.Path(__file__).resolve().parent.parent / "story_pipeline" / "fast_video_engine.py").read_text(encoding="utf-8")
+        self.assertIn("setpts=PTS-STARTPTS", fast_src)
+        self.assertIn("silenceremove", fast_src)
+        sub_src = (pathlib.Path(__file__).resolve().parent.parent / "story_pipeline" / "kinetic_subtitle_engine.py").read_text(encoding="utf-8")
+        self.assertIn("TopHookBanner,Anton,56,&H0000E5FF,&H00FFFFFF,&H55080A12", sub_src)
 
     def test_anton_kinetic_subtitles_and_safe_margin(self) -> None:
         from story_pipeline.kinetic_subtitle_engine import compile_kinetic_subtitles

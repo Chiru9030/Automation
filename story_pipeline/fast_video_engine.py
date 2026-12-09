@@ -166,12 +166,19 @@ def render_fast_story_video(script_data: dict, out_mp4: Path) -> Path:
             inputs.extend(["-i", str(p)])
 
         filter_parts = []
-        last_v = "[0:v]"
+        if len(clip_paths) > 1:
+            filter_parts.extend(
+                f"[{i}:v]setsar=1,setpts=PTS-STARTPTS,fps=30,format=yuv420p[nv{i}]"
+                for i in range(len(clip_paths))
+            )
+            last_v = "[nv0]"
+        else:
+            last_v = "[0:v]"
         running_offset = 0.0
         for i in range(1, len(clip_paths)):
             running_offset += scenes[i - 1].get("duration_in_frames", 360) / 30.0
             next_v = f"[v{i}]" if i < len(clip_paths) - 1 else "[outv]"
-            filter_parts.append(f"{last_v}[{i}:v]xfade=transition=fade:duration={T_TRANS}:offset={running_offset:.3f}{next_v}")
+            filter_parts.append(f"{last_v}[nv{i}]xfade=transition=fade:duration={T_TRANS}:offset={running_offset:.3f}{next_v}")
             last_v = f"[v{i}]"
 
         cmd_xfade = [
@@ -233,13 +240,18 @@ def render_fast_story_video(script_data: dict, out_mp4: Path) -> Path:
     voice_mix_labels = []
     running_offset = 0.0
 
-    for sc in scenes:
+    for idx, sc in enumerate(scenes):
         audio_file = PUBLIC_DIR / sc.get("audio_url", "")
         if audio_file.exists():
             audio_inputs.extend(["-i", str(audio_file)])
             offset_ms = int(running_offset * 1000)
             label = f"[vo_{audio_stream_idx}]"
-            filter_inputs.append(f"[{audio_stream_idx}:a]adelay={offset_ms}|{offset_ms},volume=1.0{label}")
+            if idx == len(scenes) - 1:
+                filter_inputs.append(
+                    f"[{audio_stream_idx}:a]areverse,silenceremove=start_periods=1:start_duration=0.05:start_threshold=-45dB,areverse,adelay={offset_ms}|{offset_ms},volume=1.0{label}"
+                )
+            else:
+                filter_inputs.append(f"[{audio_stream_idx}:a]adelay={offset_ms}|{offset_ms},volume=1.0{label}")
             voice_mix_labels.append(label)
             audio_stream_idx += 1
         running_offset += sc.get("duration_in_frames", 360) / 30
@@ -343,11 +355,16 @@ def render_fast_story_video(script_data: dict, out_mp4: Path) -> Path:
 
     filter_inputs.append("[bgm_raw][voice_ctrl]sidechaincompress=threshold=0.018:ratio=11:attack=6:release=320[ducked_bgm]")
 
+    total_sec = min(sum(sc.get("duration_in_frames", 348) for sc in scenes) / 30.0, 58.0)
+
     if sfx_labels:
         filter_inputs.append(f"{''.join(sfx_labels)}amix=inputs={len(sfx_labels)}:normalize=0:dropout_transition=0,volume=0.85[sfx_bus]")
-        filter_inputs.append("[voice_bus][ducked_bgm][sfx_bus]amix=inputs=3:normalize=0:dropout_transition=0,alimiter=limit=0.92,loudnorm=I=-14:TP=-1.0:LRA=7[aout]")
+        filter_inputs.append("[voice_bus][ducked_bgm][sfx_bus]amix=inputs=3:normalize=0:dropout_transition=0,alimiter=limit=0.92,loudnorm=I=-14:TP=-1.0:LRA=7[amix_raw]")
     else:
-        filter_inputs.append("[voice_bus][ducked_bgm]amix=inputs=2:normalize=0:dropout_transition=0,alimiter=limit=0.92,loudnorm=I=-14:TP=-1.0:LRA=7[aout]")
+        filter_inputs.append("[voice_bus][ducked_bgm]amix=inputs=2:normalize=0:dropout_transition=0,alimiter=limit=0.92,loudnorm=I=-14:TP=-1.0:LRA=7[amix_raw]")
+    filter_inputs.append(
+        f"[amix_raw]atrim=0:{total_sec:.2f},afade=t=in:st=0:d=0.02,afade=t=out:st={max(0.0, total_sec - 0.05):.2f}:d=0.05,areverse,silenceremove=start_periods=1:start_duration=0.04:start_threshold=-50dB,areverse[aout]"
+    )
 
     audio_filter_graph = ";".join(filter_inputs)
 
@@ -358,8 +375,6 @@ def render_fast_story_video(script_data: dict, out_mp4: Path) -> Path:
 
     escaped_ass = str(ass_path.resolve()).replace(":", "\\:")
     escaped_fonts = str((PUBLIC_DIR / "fonts").resolve()).replace(":", "\\:")
-
-    total_sec = min(sum(sc.get("duration_in_frames", 348) for sc in scenes) / 30.0, 58.0)
 
     cmd_final = [
         "ffmpeg", "-y",

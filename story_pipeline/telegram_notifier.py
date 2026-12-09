@@ -9,12 +9,96 @@ from story_pipeline.structured_log import log_print
 
 import html
 import os
+import re
 import subprocess
 import traceback
 from pathlib import Path
 from dotenv import load_dotenv
 
 load_dotenv()
+
+_MODEL_ALIAS_PATTERNS: list[tuple[re.Pattern[str], str]] = [
+    (re.compile(r"(?:nvidia/)?nemotron-3\.5-super-vl(?:-120b(?:-a12b)?)?", re.I), "Nemotron-120B"),
+    (re.compile(r"nvidia\s*\(nemotron-3\.5-super[^)]*\)", re.I), "Nemotron-120B"),
+    (re.compile(r"nvidia\s*\(nemotron-3\.5-lightning[^)]*\)", re.I), "Nemotron-3.5L"),
+    (re.compile(r"(?:groq/)?llama-3\.3-70b-versatile", re.I), "Groq-Llama70B"),
+    (re.compile(r"groq\s*\([^)]*70b[^)]*\)", re.I), "Groq-Llama70B"),
+    (re.compile(r"gemini\s*\(gemini-3\.5-flash\)", re.I), "Gemini-3.5F"),
+    (re.compile(r"gemini-3\.5-flash", re.I), "Gemini-3.5F"),
+    (re.compile(r"gemini\s*\(gemini-3\.6-flash\)", re.I), "Gemini-3.6F"),
+    (re.compile(r"gemini-3\.6-flash", re.I), "Gemini-3.6F"),
+    (re.compile(r"gemini\s*\(gemini-2\.5-flash\)", re.I), "Gemini-2.5F"),
+    (re.compile(r"gemini-2\.5-flash", re.I), "Gemini-2.5F"),
+    (re.compile(r"gemini-2\.0-flash", re.I), "Gemini-2.0F"),
+    (re.compile(r"depth-anything(?:-v2)?(?:[^\s,)]*)", re.I), "Depth-Parallax"),
+    (re.compile(r"wan\s*2\.2[^\s,)]*|hf\s*zerogpu[^\s,)]*", re.I), "Wan2.2-ZeroGPU"),
+    (re.compile(r"wikimedia\s*commons", re.I), "Wikimedia"),
+    (re.compile(r"internet\s*archive|archive\.org", re.I), "Archive.org"),
+]
+
+
+def _alias_model_name(name: str) -> str:
+    """Shortens verbose provider/model strings into crisp mobile display labels."""
+    out = " ".join((name or "").strip().split())
+    for pat, repl in _MODEL_ALIAS_PATTERNS:
+        out = pat.sub(repl, out)
+    return out
+
+
+def _clip_text(txt: str, max_len: int) -> str:
+    """Truncates text on word boundaries with '…' so words or parens never split mid-token."""
+    s = " ".join((txt or "").split())
+    if len(s) <= max_len:
+        return s
+    if max_len <= 1:
+        return s[:max_len]
+    budget = max_len - 1
+    head = s[:budget]
+    if budget < len(s) and not s[budget].isspace():
+        sp = head.rfind(" ")
+        if sp >= max(4, budget // 2):
+            head = head[:sp]
+    head = head.rstrip(" ,;:-([")
+    if head.count("(") > head.count(")"):
+        last_open = head.rfind("(")
+        if last_open >= max(4, len(head) // 2):
+            head = head[:last_open].rstrip(" ,;:-")
+    return (head or s[:budget].rstrip()) + "…"
+
+
+def _strip_html_tags(text: str) -> str:
+    clean = re.sub(r"</?(?:b|i|code|pre|blockquote|a)(?:\s+[^>]*)?>", "", text or "", flags=re.IGNORECASE)
+    return html.unescape(clean)
+
+
+def _get_actions_run_url() -> str:
+    run_id = os.getenv("GITHUB_RUN_ID", "").strip()
+    server = os.getenv("GITHUB_SERVER_URL", "https://github.com").strip().rstrip("/")
+    repo = os.getenv("GITHUB_REPOSITORY", "Chiru9030/Automation").strip().strip("/")
+    if run_id:
+        return f"{server}/{repo}/actions/runs/{run_id}"
+    return f"{server}/{repo}/actions"
+
+
+def _find_thumbnail_for_video(video_path: Path | None, episode_num: int) -> Path | None:
+    if video_path is None:
+        return None
+    out_dir = video_path.parent
+    if not out_dir.exists():
+        return None
+    candidates = [
+        out_dir / f"thumbnail_episode_{episode_num}_C.jpg",
+        out_dir / f"thumbnail_episode_{episode_num}_A.jpg",
+        out_dir / f"thumbnail_episode_{episode_num}_B.jpg",
+        out_dir / f"thumbnail_episode_{episode_num}.jpg",
+        video_path.with_suffix(".jpg"),
+    ]
+    for cand in candidates:
+        if cand.exists():
+            return cand
+    for globbed in sorted(out_dir.glob(f"thumbnail_episode_{episode_num}*.jpg")):
+        return globbed
+    return None
 
 
 def _humanize_reason(raw: str, max_len: int = 48) -> str:
@@ -38,8 +122,8 @@ def _humanize_reason(raw: str, max_len: int = 48) -> str:
     if "jsondecodeerror" in low or "valid json" in low:
         return "Malformed JSON output"
     if "weighted_score" in low or "strict critic" in low:
-        return txt[:max_len]
-    return txt[:max_len]
+        return _clip_text(txt, max_len)
+    return _clip_text(txt, max_len)
 
 
 class PipelineRunTracker:
@@ -78,7 +162,7 @@ class PipelineRunTracker:
         is_backup: bool = False,
         retries: int = 0,
     ):
-        clean_name = model_name.strip()
+        clean_name = _alias_model_name(model_name)
         self.models_used[stage] = clean_name
         prev_retries = self.stage_meta.get(stage, {}).get("retries", 0)
         self.stage_meta[stage] = {
@@ -88,12 +172,12 @@ class PipelineRunTracker:
         }
 
     def set_model_used(self, component: str, model_name: str):
-        is_bk = any(w in model_name.lower() for w in ("backup", "fallback", "parallax", "sd-turbo", "pollinations", "unsplash"))
+        is_bk = any(w in model_name.lower() for w in ("backup", "fallback", "parallax", "sd-turbo", "pollinations", "unsplash", "openverse", "groq"))
         self.record_stage_model(component, model_name, is_backup=is_bk)
 
     def record_model_failure(self, model_name: str, reason: str):
         clean_reason = _humanize_reason(reason)
-        short_name = model_name.strip()[:30]
+        short_name = _clip_text(_alias_model_name(model_name), 30)
         for m, r in self.failed_models:
             if m == short_name and r == clean_reason:
                 return
@@ -101,7 +185,7 @@ class PipelineRunTracker:
 
     def record_step_failure(self, step_name: str, reason: str):
         clean_reason = _humanize_reason(reason, max_len=65)
-        self.failed_steps.append((step_name[:28], clean_reason))
+        self.failed_steps.append((_clip_text(step_name, 28), clean_reason))
 
     def set_metrics(
         self,
@@ -171,12 +255,12 @@ class PipelineRunTracker:
             return "⚔️ ARENA RUN", "⚡ Daily Shorts Quest Active"
 
     def build_report(self) -> str:
-        esc_topic = html.escape(self.topic or f"Episode #{self.episode_num}")[:60]
+        esc_topic = html.escape(_clip_text(self.topic or f"Episode #{self.episode_num}", 60))
         badge_map = {"SUCCESS": "🟢 LIVE", "QUOTA_EXCEEDED": "⏳ QUEUED", "AUTH_REQUIRED": "🔑 AUTH NEEDED", "BLOCKED": "🛑 BLOCKED"}
         status_badge = badge_map.get(self.status, "🚨 CRASHED")
         rank_badge, rpg_line = self._gamified_header()
 
-        # Crisp 1-line-per-stage arena roster (fit Telegram neatly under 1000 chars)
+        # Crisp 1-line-per-stage arena roster (short aliases + word-boundary clipping)
         stage_lines = []
         total_retries = 0
         ordered_stages = ["Topic", "Script", "Critic", "Visuals", "Voice", "Video"]
@@ -191,26 +275,35 @@ class PipelineRunTracker:
                 rt = int(meta.get("retries", 0))
                 total_retries += rt
                 rt_txt = f" ({rt} retry)" if rt == 1 else (f" ({rt} retries)" if rt > 1 else "")
-                m_val = html.escape(str(self.models_used[key])[:38])
+                m_val = html.escape(_clip_text(_alias_model_name(str(self.models_used[key])), 34))
                 stage_lines.append(f"• {html.escape(key)}: {badge} {m_val}{rt_txt}")
         models_block = "\n".join(stage_lines[:6]) or "• Pending"
 
-        # Compact K.O. / Fallbacks
-        fail_items = []
-        for m, r in self.failed_models[:2]:
-            fail_items.append(f"{html.escape(m)} ({html.escape(r)})")
-        for s, r in self.failed_steps[:2]:
-            fail_items.append(f"{html.escape(s)}: {html.escape(r)}")
-        fail_block = " | ".join(fail_items) if fail_items else "Zero KOs 🏆 Flawless!"
+        # Expandable blockquote for KOs / Fallbacks so mobile cards stay sleek
+        fail_lines = []
+        for m, r in self.failed_models[:4]:
+            fail_lines.append(f"• {html.escape(_clip_text(_alias_model_name(m), 24))}: {html.escape(_clip_text(r, 44))}")
+        for s, r in self.failed_steps[:4]:
+            fail_lines.append(f"• {html.escape(_clip_text(s, 24))}: {html.escape(_clip_text(r, 48))}")
+        if fail_lines:
+            fail_section = "💀 <b>KOs</b>\n<blockquote expandable>" + "\n".join(fail_lines) + "</blockquote>"
+        else:
+            fail_section = "💀 <b>KOs:</b> Zero KOs 🏆 Flawless!"
 
         if str(self.link).startswith("http"):
-            link_block = f"▶️ <b>WATCH SHORT:</b> {self.link}"
+            esc_link = html.escape(self.link, quote=True)
+            link_block = f'▶️ <a href="{esc_link}">Watch YouTube Short</a>'
             if getattr(self, "studio_link", None):
-                link_block += f"\n🛠 <b>Studio:</b> {self.studio_link}"
+                esc_studio = html.escape(str(self.studio_link), quote=True)
+                link_block += f' • <a href="{esc_studio}">Studio</a>'
         else:
-            link_block = f"📍 <b>Publish:</b> {html.escape(str(self.link)[:55])}"
+            actions_url = _get_actions_run_url()
+            run_id = os.getenv("GITHUB_RUN_ID", "").strip()
+            run_label = f"Artifacts (Run #{run_id})" if run_id else "GitHub Workflow Artifacts"
+            status_note = html.escape(_clip_text(str(self.link), 42))
+            link_block = f'📦 <a href="{html.escape(actions_url, quote=True)}">{html.escape(run_label)}</a> • {status_note}'
 
-        mix_txt = f" | {html.escape(self.video_mix)}" if self.video_mix else ""
+        mix_txt = f" | {html.escape(_clip_text(self.video_mix, 24))}" if self.video_mix else ""
         retry_txt = f" | 🔁 {total_retries} retries" if total_retries else ""
         report = (
             f"🎮 <b>EP #{self.episode_num} • {status_badge}</b> | {rank_badge}\n"
@@ -219,11 +312,9 @@ class PipelineRunTracker:
             f"{link_block}\n\n"
             f"🕹 <b>ARENA</b> ({self.duration:.1f}s | {self.size_mb:.1f}MB{mix_txt}{retry_txt})\n"
             f"{models_block}\n\n"
-            f"💀 <b>KOs:</b> {fail_block}"
+            f"{fail_section}"
         )
-        if len(report) > 980:
-            report = report[:975].rstrip() + "…"
-        return report
+        return format_safe_telegram_caption(report, max_chars=980)
 
 
 # Global run tracker instance
@@ -270,15 +361,7 @@ def send_telegram_message(text: str, parse_mode: str | None = "HTML", reply_mark
             if parse_mode:
                 log_print("🔄 Retrying Telegram message in plain text format...")
                 payload.pop("parse_mode", None)
-                clean_text = (
-                    text.replace("<b>", "")
-                    .replace("</b>", "")
-                    .replace("<i>", "")
-                    .replace("</i>", "")
-                    .replace("<code>", "")
-                    .replace("</code>", "")
-                )
-                payload["text"] = clean_text
+                payload["text"] = _strip_html_tags(text)
                 res2 = requests.post(url, json=payload, timeout=20)
                 if res2.status_code == 200:
                     log_print("✅ Telegram notification delivered (plain text fallback)!")
@@ -292,17 +375,75 @@ def send_telegram_message(text: str, parse_mode: str | None = "HTML", reply_mark
 
 
 def format_safe_telegram_caption(caption: str, max_chars: int = 1000) -> str:
-    """Safely bounds caption length for Telegram without severing HTML tags."""
+    """Safely bounds caption length on word/line boundaries without severing HTML tags or entities."""
     if len(caption) <= max_chars:
         return caption
 
-    truncated = caption[:max_chars].rsplit("\n", 1)[0]
-    for tag in ["b", "i", "code", "pre"]:
-        open_count = truncated.count(f"<{tag}>")
-        close_count = truncated.count(f"</{tag}>")
+    budget = max(40, max_chars - 32)
+    truncated = caption[:budget]
+    if "\n" in truncated:
+        nl_head = truncated.rsplit("\n", 1)[0]
+        if len(nl_head) >= budget // 2:
+            truncated = nl_head
+    elif not caption[budget : budget + 1].isspace():
+        sp = truncated.rfind(" ")
+        if sp >= budget // 2:
+            truncated = truncated[:sp]
+
+    truncated = re.sub(r"<[^>]*$", "", truncated)
+    truncated = re.sub(r"&[a-zA-Z0-9#]*$", "", truncated).rstrip()
+    if truncated:
+        truncated += "…"
+
+    for tag in ["blockquote", "a", "pre", "code", "i", "b"]:
+        open_count = len(re.findall(rf"<{tag}(?:\s+[^>]*)?>", truncated, flags=re.IGNORECASE))
+        close_count = len(re.findall(rf"</{tag}>", truncated, flags=re.IGNORECASE))
         if open_count > close_count:
             truncated += f"</{tag}>" * (open_count - close_count)
     return truncated
+
+
+def send_telegram_photo(
+    photo_path: Path, caption: str, reply_markup: dict | None = None
+) -> bool:
+    """Sends a crisp thumbnail preview to Telegram when an MP4 artifact is unavailable or >= 45 MB."""
+    bot_token, chat_id = get_telegram_creds()
+    if not bot_token or not chat_id:
+        return False
+    if not photo_path.exists():
+        log_print(f"⚠️ Photo file missing for Telegram send: {photo_path}")
+        return False
+
+    try:
+        import requests
+        import json
+
+        url = f"https://api.telegram.org/bot{bot_token}/sendPhoto"
+        data = {
+            "chat_id": chat_id,
+            "caption": format_safe_telegram_caption(caption),
+            "parse_mode": "HTML",
+        }
+        if reply_markup:
+            data["reply_markup"] = json.dumps(reply_markup)
+
+        with open(photo_path, "rb") as pf:
+            res = requests.post(url, data=data, files={"photo": pf}, timeout=60)
+            if res.status_code == 200:
+                log_print("✅ Telegram thumbnail preview delivered successfully!")
+                return True
+            log_print(f"⚠️ Telegram photo upload error ({res.status_code}): {res.text}")
+            data.pop("parse_mode", None)
+            data["caption"] = _strip_html_tags(caption)[:1000]
+            pf.seek(0)
+            res2 = requests.post(url, data=data, files={"photo": pf}, timeout=60)
+            if res2.status_code == 200:
+                log_print("✅ Telegram thumbnail preview delivered (plain text fallback)!")
+                return True
+            return False
+    except Exception as e:
+        log_print(f"⚠️ Telegram photo dispatch error: {e}")
+        return False
 
 
 def send_telegram_video(
@@ -364,7 +505,7 @@ def send_telegram_video(
                 log_print(f"⚠️ Telegram video upload error ({res.status_code}): {res.text}")
                 # Try fallback without HTML parse_mode
                 data.pop("parse_mode", None)
-                data["caption"] = caption.replace("<b>", "").replace("</b>", "").replace("<i>", "").replace("</i>", "")[:1000]
+                data["caption"] = _strip_html_tags(caption)[:1000]
                 vf.seek(0)
                 res2 = requests.post(url, data=data, files={"video": vf}, timeout=180)
                 if res2.status_code == 200:
@@ -381,8 +522,9 @@ def send_telegram_video(
 
 def send_unified_telegram_dispatch(video_path: Path | None = None) -> bool:
     """
-    Delivers EXACTLY 1 concise gamified Telegram card per run with direct YouTube Short link.
-    Never attaches/uploads heavy MP4 video files to Telegram.
+    Delivers EXACTLY 1 concise gamified HTML Telegram card per run:
+    - Live on YouTube -> link-only HTML scorecard (never uploads heavy MP4s).
+    - Unpublished / saved to GitHub artifacts -> sends MP4 (< 45 MB) or thumbnail fallback with clickable run link.
     """
     global RUN_TRACKER
     if RUN_TRACKER.dispatched:
@@ -397,25 +539,42 @@ def send_unified_telegram_dispatch(video_path: Path | None = None) -> bool:
         log_print("ℹ️ Telegram skipped: TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID missing in environment.")
         return False
 
+    actions_url = _get_actions_run_url()
     buttons = None
-    if RUN_TRACKER.link.startswith("http"):
-        studio_url = getattr(RUN_TRACKER, "studio_link", "https://studio.youtube.com")
+    is_live_youtube = RUN_TRACKER.status == "SUCCESS" and str(RUN_TRACKER.link).startswith("http")
+    if is_live_youtube:
+        studio_url = getattr(RUN_TRACKER, "studio_link", None) or "https://studio.youtube.com"
         buttons = {
             "inline_keyboard": [
                 [{"text": "📺 Watch Short on YouTube", "url": RUN_TRACKER.link}],
                 [{"text": "🎬 YouTube Studio", "url": studio_url}],
             ]
         }
-    elif RUN_TRACKER.status == "QUOTA_EXCEEDED":
+        log_print("📱 Sending link-only gamified HTML Telegram scorecard (YouTube live, zero MP4 upload)...")
+        return send_telegram_message(report, parse_mode="HTML", reply_markup=buttons)
+
+    if RUN_TRACKER.status in ("QUOTA_EXCEEDED", "AUTH_REQUIRED") or os.getenv("GITHUB_RUN_ID", "").strip():
         buttons = {
             "inline_keyboard": [
-                [{"text": "📦 GitHub Workflow Artifacts", "url": "https://github.com/Chiru9030/Automation/actions"}],
+                [{"text": "📦 View Workflow Artifacts", "url": actions_url}],
                 [{"text": "📺 YouTube Studio Dashboard", "url": "https://studio.youtube.com"}],
             ]
         }
 
-    log_print("📱 Sending single gamified Telegram scoreboard (YouTube link only, zero video upload)...")
-    return send_telegram_message(report, reply_markup=buttons)
+    if video_path and video_path.exists():
+        if video_path.stat().st_size < 45_000_000:
+            log_print("📱 Sending unpublished artifact MP4 preview (< 45 MB) with HTML scorecard...")
+            if send_telegram_video(video_path, report, protect_content=False, reply_markup=buttons):
+                return True
+        else:
+            log_print("ℹ️ Artifact MP4 >= 45 MB; falling back to thumbnail photo preview...")
+
+    thumb_path = _find_thumbnail_for_video(video_path, RUN_TRACKER.episode_num)
+    if thumb_path and send_telegram_photo(thumb_path, report, reply_markup=buttons):
+        return True
+
+    log_print("📱 Sending HTML artifact scorecard (no preview media available)...")
+    return send_telegram_message(report, parse_mode="HTML", reply_markup=buttons)
 
 
 def notify_quota_exceeded(

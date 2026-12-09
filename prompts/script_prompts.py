@@ -90,13 +90,14 @@ viral YouTube Shorts concept that sparks instant curiosity for 16–38 year olds
 2. Vary your hook format — do NOT default every topic to "What if you accidentally...". Mix sharp real-world revelations ("Why Earth's core...", "How a tiny microchip...", "Inside the physics of...") with mind-bending experiments!
 3. Strictly concrete & empirically real — NEVER fabricate fictional features, invented names, nonexistent sounds, or physical impossibilities not present in the source headline (e.g. no "singing canyons on Mars" from rocky slope photos). Avoid ambiguous pop-health or speculative pseudoscience.
 4. Has NOT been covered before (avoid: gravity off, freeze time, read minds, bank balance, cells acting like radios/antennas).
+5. TOPIC LENGTH <= 60 chars (short punchy hook that never clips mid-phrase in YouTube titles).
 
 Topics already used (DO NOT repeat any of these):
 {used_topics}
 
 Output JSON ONLY:
 {{
-  "topic": "...",
+  "topic": "CONCISE PUNCHY CONCEPT UNDER 60 CHARS",
   "top_hook_banner": "CATCHY BANNER UNDER 55 CHARS",
   "hook_premise": "2-sentence science explanation of the shocking consequence...",
   "category": "Dark Sci-Fi | Relatable Comedy | Science Paradox | Historical Mystery",
@@ -105,3 +106,39 @@ Output JSON ONLY:
   "viral_angle": "why this will get millions of views"
 }}
 """
+
+import re as _re
+
+_DANGLING_TAIL_WORDS = {
+    "a", "an", "and", "are", "as", "at", "be", "but", "by", "for",
+    "from", "in", "into", "is", "its", "of", "on", "or", "over",
+    "that", "the", "their", "this", "to", "under", "was", "with",
+}
+
+
+def clip_clean_words(txt: str, limit: int) -> str:
+    """Clips headline text on word boundaries while stripping dangling articles/prepositions/possessives."""
+    t = (txt or "").strip("?!.,: ")
+    if len(t) <= limit:
+        return t
+    cut = t[:limit].rsplit(" ", 1)[0].strip("?!.,: ")
+    if not cut:
+        cut = t[:limit].strip()
+    words = cut.split()
+    while words:
+        tail_clean = words[-1].strip("?!.,:;—–-")
+        tail_lower = tail_clean.lower()
+        if tail_lower.endswith(("'s", "’s", "s'", "s’")):
+            stripped = _re.sub(r"(?:'s|’s|'|’)$", "", tail_clean)
+            if stripped:
+                words[-1] = stripped
+            elif len(words) > 1:
+                words.pop()
+            else:
+                break
+            continue
+        if len(words) > 1 and tail_lower in _DANGLING_TAIL_WORDS:
+            words.pop()
+            continue
+        break
+    return " ".join(words).strip("?!.,: ") or cut

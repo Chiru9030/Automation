@@ -118,7 +118,7 @@ def _build_video_prompt(scene: dict, is_t2v: bool = True) -> str:
                 f"{grounded_motion.rstrip('.')}, {cam_desc}, "
                 "preserve exact visible subjects and composition, subtle realistic motion only, zero morphing, no added people or faces"
             )
-        if scene.get("image_source") in ("unsplash", "nasa"):
+        if scene.get("image_source") in ("unsplash", "nasa", "openverse"):
             subject = (scene.get("image_caption") or scene.get("search_query") or "the scene")[:110]
             return (
                 f"Subtle continuous natural motion matching {subject}, {cam_desc}, "
@@ -689,11 +689,58 @@ def _encode_remote_url(raw_url: str) -> str:
     return urllib.parse.urlunsplit((parsed.scheme, parsed.netloc, safe_path, parsed.query, parsed.fragment))
 
 
+def _derive_anchor_tokens(topic: str) -> list[str]:
+    """Extracts the core episode anchor subjects plus domain synonyms for strict B-roll filtering."""
+    low = (topic or "").lower()
+    synonyms = {
+        "sun": ["sun", "solar", "corona", "flare"],
+        "solar": ["solar", "sun", "corona", "wind"],
+        "moon": ["moon", "lunar", "crater"],
+        "mars": ["mars", "martian", "rover"],
+        "jupiter": ["jupiter", "jovian"],
+        "saturn": ["saturn", "rings"],
+        "asteroid": ["asteroid", "meteor", "meteorite", "quasi"],
+        "black": ["black hole", "galaxy", "nebula"],
+        "nvidia": ["chip", "silicon", "processor", "gpu", "circuit"],
+        "chip": ["chip", "silicon", "processor", "microchip"],
+        "ocean": ["ocean", "deep", "underwater", "trench"],
+        "antibiotic": ["bacteria", "microscope", "medicine", "laboratory"],
+    }
+    found: list[str] = []
+    for k, exps in synonyms.items():
+        if k in low:
+            for e in exps:
+                if e not in found:
+                    found.append(e)
+    for tok in low.split():
+        w = tok.strip(".,!?;:\"'()[]")
+        if len(w) >= 4 and w.isalpha() and w not in _BROLL_STOPWORDS and w not in found:
+            found.append(w)
+    return found[:6]
+
+
+def _nasa_title_matches_anchor(meta_low: str, scene: dict) -> bool:
+    """Rejects off-domain NASA footage (e.g. Moon rover/ULA rocket launch clips inside pure solar scenes)."""
+    anchors = [a.lower() for a in (scene.get("episode_anchor_tokens") or [])]
+    topic_ctx = f"{' '.join(anchors)} {scene.get('search_query', '')}".lower()
+    off_topic_guards = {
+        ("lunar", "apollo", "moonwalk", "artemis", "selene"): ("moon", "lunar", "apollo", "artemis", "crater", "quasi-moon"),
+        ("rocket launch", "ula", "delta iv", "pad 39", "liftoff", "launchpad"): ("launch", "launchpad", "rocket", "liftoff", "apollo", "shuttle", "imap", "artemis"),
+    }
+    for bad_terms, req_terms in off_topic_guards.items():
+        if any(b in meta_low for b in bad_terms) and not any(r in topic_ctx for r in req_terms):
+            return False
+    if anchors:
+        return any(a in meta_low for a in anchors)
+    return True
+
+
 def _try_nasa_video(scene: dict, target_duration: float, output_path: Path) -> bool:
-    """Zero-key public-domain NASA Image & Video Library for space/Earth/physics visuals."""
+    """Zero-key public-domain NASA Image & Video Library strictly anchored to episode subject."""
     if not _CIRCUIT["nasa_video"]:
         return False
-    combined = f"{scene.get('search_query', '')} {scene.get('narration', '')} {scene.get('visual_prompt', '')}".lower()
+    anchors = list(scene.get("episode_anchor_tokens") or [])
+    combined = f"{scene.get('search_query', '')} {scene.get('narration', '')} {scene.get('visual_prompt', '')} {' '.join(anchors)}".lower()
     space_tokens = (
         "space", "planet", "earth", "sun", "solar", "moon", "lunar", "crater",
         "astronaut", "spacecraft", "probe", "mars", "jupiter", "saturn", "orbit",
@@ -703,7 +750,12 @@ def _try_nasa_video(scene: dict, target_duration: float, output_path: Path) -> b
     if not any(tok in combined for tok in space_tokens):
         return False
 
-    q_words = [w for w in (scene.get("search_query") or "").split() if len(w) > 3][:3]
+    q_source = scene.get("loop_anchor_query") if scene.get("is_final_scene") and scene.get("loop_anchor_query") else (scene.get("search_query") or "")
+    q_words = [w for w in q_source.split() if len(w) > 3 and w.lower() not in _BROLL_STOPWORDS][:3]
+    if anchors:
+        head = anchors[0].split()[0]
+        if head and head not in [w.lower() for w in q_words]:
+            q_words = [head] + q_words[:2]
     if not q_words:
         q_words = [w for w in space_tokens if w in combined][:3]
     query = " ".join(q_words) or "earth cosmos"
@@ -712,7 +764,11 @@ def _try_nasa_video(scene: dict, target_duration: float, output_path: Path) -> b
         req = urllib.request.Request(url, headers={"User-Agent": HEADERS_JSON["User-Agent"]})
         with urllib.request.urlopen(req, timeout=10, context=_SSL_CONTEXT) as resp:
             items = (json.loads(resp.read().decode("utf-8")).get("collection") or {}).get("items") or []
-        for item in items[:4]:
+        for item in items[:6]:
+            data_meta = (item.get("data") or [{}])[0]
+            meta_low = f"{data_meta.get('title', '')} {data_meta.get('description', '')}".lower()
+            if not _nasa_title_matches_anchor(meta_low, scene):
+                continue
             col_url = item.get("href")
             if not col_url:
                 continue
@@ -754,9 +810,16 @@ _BROLL_STOPWORDS = {
 
 
 def _extract_broll_query_variants(scene: dict) -> list[list[str]]:
-    """Returns ordered 2-3 noun query sets from search_query -> visual_prompt -> narration."""
+    """Returns ordered 2-3 noun query sets anchored to the episode subject (+ Scene 5 loop alignment)."""
     all_words: list[str] = []
-    for src_key in ("search_query", "visual_prompt", "narration"):
+    anchors = [w.strip().lower() for a in (scene.get("episode_anchor_tokens") or []) for w in a.split() if len(w.strip()) >= 3]
+    primary_anchor = next((w for w in anchors if w.isalpha() and w not in _BROLL_STOPWORDS), None)
+    if scene.get("is_final_scene") and scene.get("loop_anchor_query"):
+        sources = ("loop_anchor_query", "search_query", "visual_prompt", "narration")
+    else:
+        sources = ("search_query", "visual_prompt", "narration")
+
+    for src_key in sources:
         raw = str(scene.get(src_key) or "").lower()
         for tok in raw.split():
             w = tok.strip(".,!?;:\"'()[]")
@@ -767,9 +830,14 @@ def _extract_broll_query_variants(scene: dict) -> list[list[str]]:
         if len(all_words) >= 4:
             break
 
+    if primary_anchor and primary_anchor not in all_words:
+        all_words.insert(0, primary_anchor)
+
     if len(all_words) < 2:
         return []
     candidates = [all_words[:3], all_words[:2], all_words[1:3], all_words[2:4]]
+    if primary_anchor:
+        candidates = [[primary_anchor, w] for w in all_words[1:4] if w != primary_anchor] + candidates
     variants: list[list[str]] = []
     seen: set[tuple[str, ...]] = set()
     for grp in candidates:
@@ -777,7 +845,7 @@ def _extract_broll_query_variants(scene: dict) -> list[list[str]]:
         if len(grp) >= 2 and t not in seen:
             seen.add(t)
             variants.append(grp)
-    return variants
+    return variants[:5]
 
 
 _BROLL_BANNED_TERMS = (
@@ -1234,10 +1302,6 @@ def generate_scene_video(
         _SCENE_ENGINE_TAGS[beat] = "Archive HD Video"
         return output_path, "t2v"
 
-    if _try_pexels_stock_video(scene, target_duration, output_path):
-        _SCENE_ENGINE_TAGS[beat] = "Pexels Stock"
-        return output_path, "t2v"
-
     # Guaranteed high-motion parallax fallback (requires an image on disk)
     fb_img = img_path if (img_path and img_path.exists()) else _resolve_fallback_image(beat)
     if not fb_img.exists():
@@ -1272,6 +1336,8 @@ def generate_all_scene_videos(
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
     scenes = script_data.get("scenes") or script_data.get("beats", [])
+    anchor_tokens = _derive_anchor_tokens(script_data.get("topic") or script_data.get("episode_title") or "")
+    first_scene_query = (scenes[0].get("search_query") or "") if scenes else ""
     result: dict[int, Path] = {}
     stats = {"i2v": 0, "t2v": 0, "parallax": 0, "cached": 0}
 
@@ -1280,9 +1346,15 @@ def generate_all_scene_videos(
         out_path = output_dir / f"scene_video_{beat:02d}.mp4"
         img_path = images_map.get(beat)
         extra_handle = crossfade_sec if idx < len(scenes) - 1 else 0.0
+        scene_ctx = dict(scene)
+        if anchor_tokens and not scene_ctx.get("episode_anchor_tokens"):
+            scene_ctx["episode_anchor_tokens"] = anchor_tokens
+        scene_ctx["is_final_scene"] = (idx == len(scenes) - 1)
+        if idx == len(scenes) - 1 and first_scene_query:
+            scene_ctx["loop_anchor_query"] = first_scene_query
 
         clip, kind = generate_scene_video(
-            scene=scene,
+            scene=scene_ctx,
             output_path=out_path,
             img_path=img_path,
             prefer_ai_video=prefer_ai_video,

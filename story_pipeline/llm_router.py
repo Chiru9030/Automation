@@ -205,6 +205,7 @@ def _build_provider_candidates(role: str = "general") -> list[tuple[str, str, st
         "gemini-3.5-flash-lite",
     ]
 
+    groq_key = _clean_secret("GROQ_API_KEY")
     if role == "audit":
         if nvidia_key:
             for nm in nim_audit:
@@ -212,6 +213,8 @@ def _build_provider_candidates(role: str = "general") -> list[tuple[str, str, st
         if gemini_key:
             for gm in gem_fast:
                 candidates.append((f"Gemini ({gm})", "gemini", gemini_key, gm))
+        if groq_key:
+            candidates.append(("Groq (llama-3.3-70b-versatile)", "openai", f"https://api.groq.com/openai/v1/chat/completions|{groq_key}", "llama-3.3-70b-versatile"))
     elif role == "script_retry":
         if nvidia_key:
             for nm in nim_gen[:2]:
@@ -219,6 +222,8 @@ def _build_provider_candidates(role: str = "general") -> list[tuple[str, str, st
         if gemini_key:
             for gm in gem_fast:
                 candidates.append((f"Gemini ({gm})", "gemini", gemini_key, gm))
+        if groq_key:
+            candidates.append(("Groq (llama-3.3-70b-versatile)", "openai", f"https://api.groq.com/openai/v1/chat/completions|{groq_key}", "llama-3.3-70b-versatile"))
     elif role == "script":
         if gemini_key:
             candidates.append(("Gemini (gemini-3.5-flash)", "gemini", gemini_key, "gemini-3.5-flash"))
@@ -226,6 +231,8 @@ def _build_provider_candidates(role: str = "general") -> list[tuple[str, str, st
             candidates.append((f"NVIDIA NIM ({nim_gen[0]})", "openai", f"https://integrate.api.nvidia.com/v1/chat/completions|{nvidia_key}", nim_gen[0]))
         if gemini_key:
             candidates.append(("Gemini (gemini-3.6-flash)", "gemini", gemini_key, "gemini-3.6-flash"))
+        if groq_key:
+            candidates.append(("Groq (llama-3.3-70b-versatile)", "openai", f"https://api.groq.com/openai/v1/chat/completions|{groq_key}", "llama-3.3-70b-versatile"))
         if nvidia_key:
             for nm in nim_gen[1:]:
                 candidates.append((f"NVIDIA NIM ({nm})", "openai", f"https://integrate.api.nvidia.com/v1/chat/completions|{nvidia_key}", nm))
@@ -239,6 +246,8 @@ def _build_provider_candidates(role: str = "general") -> list[tuple[str, str, st
         if nvidia_key:
             for nm in nim_gen:
                 candidates.append((f"NVIDIA NIM ({nm})", "openai", f"https://integrate.api.nvidia.com/v1/chat/completions|{nvidia_key}", nm))
+        if groq_key:
+            candidates.append(("Groq (llama-3.3-70b-versatile)", "openai", f"https://api.groq.com/openai/v1/chat/completions|{groq_key}", "llama-3.3-70b-versatile"))
         if gemini_key:
             for gm in gem_fast[2:]:
                 candidates.append((f"Gemini ({gm})", "gemini", gemini_key, gm))
@@ -253,8 +262,7 @@ def _build_provider_candidates(role: str = "general") -> list[tuple[str, str, st
         for km in ["kimi-k2-0905-preview", "moonshot-v1-8k"]:
             candidates.append((f"Moonshot Kimi ({km})", "openai", f"https://api.moonshot.ai/v1/chat/completions|{kimi_key}", km))
 
-    groq_key = _clean_secret("GROQ_API_KEY")
-    if groq_key:
+    if groq_key and not any("Groq (" in c[0] for c in candidates):
         candidates.append(("Groq (llama-3.3-70b-versatile)", "openai", f"https://api.groq.com/openai/v1/chat/completions|{groq_key}", "llama-3.3-70b-versatile"))
 
     or_key = _clean_secret("OPENROUTER_API_KEY")
