@@ -88,7 +88,7 @@ Your task: based on REAL current events above, invent ONE irresistible, surprisi
 viral YouTube Shorts concept that sparks instant curiosity for 16–38 year olds:
 1. Inspired by a concrete, verifiable headline above (spaceflight, deep ocean, history mystery, computer hardware, extreme physics, or real wildlife).
 2. Vary your hook format — do NOT default every topic to "What if you accidentally...". Mix sharp real-world revelations ("Why Earth's core...", "How a tiny microchip...", "Inside the physics of...") with mind-bending experiments!
-3. Strictly concrete & verifiable — AVOID ambiguous pop-health, fringe EMF, or speculative biology clickbait where claims sound like pseudoscience.
+3. Strictly concrete & empirically real — NEVER fabricate fictional features, invented names, nonexistent sounds, or physical impossibilities not present in the source headline (e.g. no "singing canyons on Mars" from rocky slope photos). Avoid ambiguous pop-health or speculative pseudoscience.
 4. Has NOT been covered before (avoid: gravity off, freeze time, read minds, bank balance, cells acting like radios/antennas).
 
 Topics already used (DO NOT repeat any of these):

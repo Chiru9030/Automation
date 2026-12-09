@@ -158,8 +158,8 @@ def generate_news_grounded_topic(
             system_prompt=CINEMATIC_SCRIPT_SYSTEM,
             user_prompt=prompt,
             role="topic",
-            temperature=0.85,
-            max_tokens=600,
+            temperature=0.55,
+            max_tokens=800,
             validator=_validate_topic,
         )
         data["episode"] = ep_num

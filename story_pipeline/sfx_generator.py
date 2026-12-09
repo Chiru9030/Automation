@@ -4,7 +4,7 @@ Generates broadcast-grade whooshes, cinematic sub-bass impact booms, risers,
 thematic ambient soundbeds, and 3-stage dynamic soundtrack arcs
 using Python's standard 'wave', 'math', and 'struct' libraries (zero external dependencies).
 """
-from story_pipeline.structured_log import log_print
+from story_pipeline.structured_log import log_print, log_recoverable_error
 
 import math
 import random
@@ -159,8 +159,8 @@ def generate_thematic_ambience(output_path: Path, category: str, duration: float
         stereo = np.column_stack((pcm, pcm)).tobytes()
         write_wav(output_path, bytearray(stereo))
         return
-    except ImportError:
-        pass
+    except ImportError as exc:
+        log_recoverable_error("sfx_generator.numpy_ambience", exc)
     # Lightweight pure-Python fallback if NumPy unavailable
     num_samples = int(SAMPLE_RATE * min(duration, 16.0))
     frames = bytearray()
@@ -256,8 +256,8 @@ def generate_full_soundtrack_arc(output_path: Path, category: str, duration: flo
         pcm = np.column_stack(((sig_l * 32767.0).astype("<i2"), (sig_r * 32767.0).astype("<i2"))).tobytes()
         write_wav(output_path, bytearray(pcm))
         return
-    except ImportError:
-        pass
+    except ImportError as exc:
+        log_recoverable_error("sfx_generator.numpy_soundtrack", exc)
 
     # Pure-Python fallback (keeps exact logic if numpy missing)
     num_samples = int(SAMPLE_RATE * min(duration, 24.0))

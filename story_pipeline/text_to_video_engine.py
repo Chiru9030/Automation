@@ -625,11 +625,27 @@ def _try_nvidia_cosmos(prompt: str, target_duration: float, output_path: Path) -
 
 # ─── TIER 4B: ZERO-KEY NASA / WIKIMEDIA PUBLIC VIDEO & OPTIONAL STOCK B-ROLL ──
 def _stream_remote_clip_slice(media_url: str, tmp_path: Path, slice_sec: float = 8.0) -> bool:
-    """Streams an 8s clip segment directly via FFmpeg without downloading huge source videos."""
+    """Downloads a bounded clip via Python SSL (avoiding Linux ffmpeg HTTPS segfaults) then slices locally."""
+    raw_dl = tmp_path.with_suffix(".dl.bin")
     try:
+        req = urllib.request.Request(media_url, headers={"User-Agent": HEADERS_JSON["User-Agent"]})
+        max_bytes = 35 * 1024 * 1024
+        downloaded = 0
+        with urllib.request.urlopen(req, timeout=25, context=_SSL_CONTEXT) as resp:
+            with open(raw_dl, "wb") as out_f:
+                while downloaded < max_bytes:
+                    chunk = resp.read(262_144)
+                    if not chunk:
+                        break
+                    out_f.write(chunk)
+                    downloaded += len(chunk)
+        if not raw_dl.exists() or raw_dl.stat().st_size < 40_000:
+            return False
+        src_dur = _probe_duration(raw_dl)
+        start_at = "2" if src_dur > slice_sec + 3.0 else "0"
         cmd = [
-            "ffmpeg", "-y", "-ss", "2", "-t", f"{max(5.0, min(slice_sec + 1.0, 11.0)):.2f}",
-            "-i", media_url,
+            "ffmpeg", "-y", "-ss", start_at, "-t", f"{max(5.0, min(slice_sec + 1.0, 11.0)):.2f}",
+            "-i", str(raw_dl),
             "-vf", "scale=1080:-2:flags=lanczos",
             "-c:v", "libx264", "-preset", "ultrafast", "-crf", "22", "-an",
             str(tmp_path),
@@ -639,6 +655,8 @@ def _stream_remote_clip_slice(media_url: str, tmp_path: Path, slice_sec: float =
     except Exception as exc:
         log_recoverable_error("text_to_video_engine.stream_slice", exc)
         return False
+    finally:
+        raw_dl.unlink(missing_ok=True)
 
 
 def _encode_remote_url(raw_url: str) -> str:
@@ -651,8 +669,13 @@ def _try_nasa_video(scene: dict, target_duration: float, output_path: Path) -> b
     """Zero-key public-domain NASA Image & Video Library for space/Earth/physics visuals."""
     if not _CIRCUIT["nasa_video"]:
         return False
-    combined = f"{scene.get('search_query', '')} {scene.get('narration', '')}".lower()
-    space_tokens = ("space", "planet", "earth", "sun", "solar", "moon", "mars", "jupiter", "saturn", "orbit", "galaxy", "aurora", "nasa", "rocket", "star", "black hole", "cosmos", "magnetic", "asteroid")
+    combined = f"{scene.get('search_query', '')} {scene.get('narration', '')} {scene.get('visual_prompt', '')}".lower()
+    space_tokens = (
+        "space", "planet", "earth", "sun", "solar", "moon", "lunar", "crater",
+        "astronaut", "spacecraft", "probe", "mars", "jupiter", "saturn", "orbit",
+        "galaxy", "aurora", "nasa", "rocket", "star", "black hole", "cosmos",
+        "magnetic", "asteroid", "comet", "eclipse", "telescope", "universe",
+    )
     if not any(tok in combined for tok in space_tokens):
         return False
 
@@ -694,12 +717,30 @@ def _try_nasa_video(scene: dict, target_duration: float, output_path: Path) -> b
     return False
 
 
+_BROLL_STOPWORDS = {"with", "from", "that", "this", "into", "over", "shot", "wide", "macro", "angle", "close", "dark", "light", "cinematic", "render", "very", "just", "grabbed", "piece", "through", "camera", "view"}
+
+
+def _extract_broll_keywords(scene: dict) -> list[str]:
+    """Extracts 2-3 clean concrete search nouns from search_query, falling back to visual_prompt/narration."""
+    for src_key in ("search_query", "visual_prompt", "narration"):
+        raw = str(scene.get(src_key) or "").lower()
+        tokens = [
+            w.strip(".,!?;:\"'()[]")
+            for w in raw.split()
+        ]
+        cleaned = [w for w in tokens if len(w) >= 4 and w.isalpha() and w not in _BROLL_STOPWORDS]
+        # Deduplicate while preserving order
+        uniq = list(dict.fromkeys(cleaned))
+        if len(uniq) >= 2:
+            return uniq[:3]
+    return []
+
+
 def _try_wikimedia_video(scene: dict, target_duration: float, output_path: Path) -> bool:
     """Zero-key Wikimedia Commons public-domain video search (strict filename match check)."""
     if not _CIRCUIT["wikimedia_video"]:
         return False
-    sq = (scene.get("search_query") or "").strip()
-    words = [w.lower() for w in sq.split() if len(w) >= 4][:3]
+    words = _extract_broll_keywords(scene)
     if len(words) < 2:
         return False
     query = " ".join(words)
@@ -711,7 +752,7 @@ def _try_wikimedia_video(scene: dict, target_duration: float, output_path: Path)
             "gsrnamespace": "6",
             "gsrlimit": "4",
             "prop": "videoinfo",
-            "viprop": "url|mime|duration",
+            "viprop": "url|mime|duration|size",
             "format": "json",
         })
         req = urllib.request.Request(url, headers={"User-Agent": HEADERS_JSON["User-Agent"]})
@@ -722,6 +763,8 @@ def _try_wikimedia_video(scene: dict, target_duration: float, output_path: Path)
             if not any(w in title_low for w in words):
                 continue
             vi = (page.get("videoinfo") or [{}])[0]
+            if int(vi.get("size") or 0) > 45_000_000:
+                continue
             vid_url = vi.get("url")
             if not vid_url:
                 continue
@@ -741,13 +784,13 @@ def _try_wikimedia_video(scene: dict, target_duration: float, output_path: Path)
 
 
 def _try_archive_video(scene: dict, target_duration: float, output_path: Path) -> bool:
-    """Zero-key Internet Archive public-domain HD footage search (matches search_query nouns)."""
+    """Zero-key Internet Archive public-domain HD footage search (matches visual nouns)."""
     if not _CIRCUIT.get("archive_video", True):
         return False
-    sq = (scene.get("search_query") or "").strip()
-    words = [w.lower().strip(".,!?\"'") for w in sq.split() if len(w) >= 4][:3]
+    words = _extract_broll_keywords(scene)
     if len(words) < 2:
         return False
+    sq = " ".join(words)
     query = " AND ".join(words)
     try:
         search_url = "https://archive.org/advancedsearch.php?" + urllib.parse.urlencode({

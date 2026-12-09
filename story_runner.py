@@ -19,7 +19,7 @@ import warnings
 
 warnings.filterwarnings("ignore", category=FutureWarning, module=r"google\.api_core\._python_package_support")
 
-from story_pipeline.structured_log import log_print
+from story_pipeline.structured_log import log_print, log_recoverable_error
 
 import json
 import os
@@ -370,6 +370,22 @@ def process_next_story(custom_topic: str | None = None, publish: bool = True) ->
                     max_attempts=4,
                     action="Refining script with exact critic feedback...",
                 )
+                if script_attempt == 2 and not (custom_override and custom_override.strip()) and any(
+                    k in str(s_err).lower() for k in ("scientific hallucination", "not a verified", "physically implausible", "unsupported pseudoscience")
+                ):
+                    log_print("🔄 [Self-Heal Pivot] Rejecting flawed Stage 1 concept & pivoting to a fresh verifiable headline...")
+                    used_list.append(chapter_title)
+                    try:
+                        topic_data = generate_news_grounded_topic(used_topics=used_list)
+                    except Exception as e_pivot:
+                        log_recoverable_error("story_runner.topic_pivot", e_pivot)
+                        topic_data = generate_unique_viral_topic()
+                    chapter_title = topic_data.get("topic", chapter_title)
+                    genre = topic_data.get("category", genre)
+                    clean_book_name = chapter_title
+                    chapter_id = f"dynamic::{chapter_title}::Ep{ep_num}"
+                    critique_fb = ""
+                    log_print(f"🎯 Fresh Target Concept: '{chapter_title}'")
                 if script_attempt == 4:
                     raise
 
@@ -599,13 +615,22 @@ def process_next_story(custom_topic: str | None = None, publish: bool = True) ->
             chapter_title,
             flags=re.IGNORECASE,
         ).strip("?!. ")
-        clean_concept = (clean_concept[:1].upper() + clean_concept[1:]) if clean_concept else chapter_title[:45]
-        short_concept = clean_concept[:42].strip()
-        short_chapter = chapter_title[:55].strip()
+        def _clip_words(txt: str, limit: int) -> str:
+            t = (txt or "").strip("?!.,: ")
+            if len(t) <= limit:
+                return t
+            cut = t[:limit].rsplit(" ", 1)[0].strip("?!.,: ")
+            return cut or t[:limit].strip()
+
+        clean_concept = (clean_concept[:1].upper() + clean_concept[1:]) if clean_concept else chapter_title
+        suffix = f" (Ep {ep_num}) #shorts"
+        short_chapter = _clip_words(chapter_title, 94 - len(suffix))
+        short_truth = _clip_words(clean_concept, 94 - len("The Shocking Truth: ") - len(suffix))
+        short_inside = _clip_words(clean_concept, 94 - len("Inside: ") - len(suffix))
         title_variants = [
-            f"{short_chapter} (Ep {ep_num}) #shorts"[:95],
-            f"The Shocking Truth: {short_concept} (Ep {ep_num}) #shorts"[:95],
-            f"Inside: {short_concept} (Ep {ep_num}) #shorts"[:95],
+            f"{short_chapter}{suffix}"[:95],
+            f"The Shocking Truth: {short_truth}{suffix}"[:95],
+            f"Inside: {short_inside}{suffix}"[:95],
         ]
         variant_labels = ["VARIANT_A (Direct Hook)", "VARIANT_B (Revelation)", "VARIANT_C (Deep Dive)"]
         chosen_title_idx = ep_num % len(title_variants)
