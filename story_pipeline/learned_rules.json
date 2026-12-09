@@ -1,13 +1,11 @@
 {
   "avoid_patterns": [
     "Keep spoken script total strictly between 75 and 125 words so pacing stays punchy under 50 seconds.",
-    "Keep identical character_dna and visual_anchor tokens across all 5-6 scenes to prevent subject drift.",
+    "Keep consistent visual subject and lighting anchor (character_dna + visual_anchor) across scenes without forcing human characters into pure science/cosmos visuals.",
     "Never include watermark words, logos, or text badges in visual_prompt / video_prompt.",
     "Tighten phrasing: keep total spoken words <= 118 to guarantee <55s duration.",
     "Ensure natural punctuation without ellipsis pauses so edge-tts emits clean word boundaries.",
-    "Repeat the protagonist's exact clothing/features (character_dna) in every scene video_prompt.",
-    "Every video_prompt must specify bold camera movement plus moving foreground elements (sparks, waves, debris).",
-    "Never extrapolate unverified statistics or domain-alien disasters; cite ONLY exact facts from the headline.",
+    "Every video_prompt must specify natural camera movement and grounded physical motion matching the actual scene image.",
     "Open Scene 1 with an immediate stakes-first discovery, paradox, or tension fact under 18 words (no slow throat-clearing).",
     "Never extrapolate or invent unverified statistics or domain-alien disasters; cite ONLY exact facts from the headline."
   ],

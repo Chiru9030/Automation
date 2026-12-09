@@ -235,21 +235,37 @@ def gate3_image_assets(images_map: dict, scenes: list, run_vision_audit: bool = 
     if failures:
         raise AuditFailure("Gate3-Images", " | ".join(failures[:4]))
 
-    # Optional Multimodal Vision check on hook + midpoint images for visual artifacts/relevance
+    # Multimodal Vision check across ALL scenes + extract image-grounded I2V motion prompts
     if run_vision_audit and audited_paths:
-        sample_imgs = [audited_paths[0]] + ([audited_paths[len(audited_paths) // 2]] if len(audited_paths) > 2 else [])
+        batches = [list(range(len(audited_paths)))[i : i + 4] for i in range(0, len(audited_paths), 4)]
         summary = " | ".join(s.get("narration", "")[:70] for s in scenes[:3])
-        v_prompt = (
-            f"Inspect these vertical 9:16 video frames for a Short about: '{summary}'. "
-            "Check for: (1) ugly unreadable watermark logos, (2) severely distorted limbs/nightmare blobs, "
-            "(3) complete visual irrelevance to the story. Output JSON ONLY: "
-            '{"coherent": true/false, "watermark_free": true/false, "score": 0-10, "verdict": "PASS"|"FAIL", "issue": "null or reason"}'
-        )
-        v_res, v_prov = route_vision_json_audit(sample_imgs, v_prompt)
-        if v_res:
-            log_print(f"  👁️ [Gate3-Vision ({v_prov})] verdict={v_res.get('verdict')} score={v_res.get('score')} watermark_free={v_res.get('watermark_free')}")
-            if str(v_res.get("verdict", "")).upper() == "FAIL" or float(v_res.get("score", 8)) < 5.0:
-                raise AuditFailure("Gate3-Vision", f"Multimodal visual check rejected frames: {v_res.get('issue')}")
+        for batch_idxs in batches:
+            batch_paths = [audited_paths[i] for i in batch_idxs]
+            v_prompt = (
+                f"Inspect these {len(batch_paths)} vertical 9:16 images for a Short about: '{summary}'. "
+                "Check for: (1) ugly watermark logos, (2) severely distorted limbs/blobs, "
+                "(3) flat text/alphabet/typography posters (e.g. giant floating letters/quotes with no photographic scene), "
+                "(4) complete visual irrelevance. "
+                "Also write ONE short 10-16 word 'i2v_motions' string PER image describing ONLY subtle, realistic physical motion "
+                "of the EXACT objects visible inside that image (do NOT invent people or faces absent from the photo!). "
+                "Output JSON ONLY: "
+                '{"coherent": true/false, "watermark_free": true/false, "has_text_poster": true/false, '
+                '"score": 0-10, "verdict": "PASS"|"FAIL", "issue": "null or reason", "i2v_motions": ["..."]}'
+            )
+            v_res, v_prov = route_vision_json_audit(batch_paths, v_prompt)
+            if v_res:
+                log_print(
+                    f"  👁️ [Gate3-Vision ({v_prov})] batch={len(batch_paths)} verdict={v_res.get('verdict')} "
+                    f"score={v_res.get('score')} watermark_free={v_res.get('watermark_free')}"
+                )
+                is_poster = bool(v_res.get("has_text_poster", False))
+                if str(v_res.get("verdict", "")).upper() == "FAIL" or float(v_res.get("score", 8)) < 5.0 or is_poster:
+                    reason = v_res.get("issue") or ("Flat text/typography poster detected" if is_poster else "Visual mismatch")
+                    raise AuditFailure("Gate3-Vision", f"Multimodal visual check rejected frames: {reason}")
+                motions = v_res.get("i2v_motions") or []
+                for pos, sc_idx in enumerate(batch_idxs):
+                    if pos < len(motions) and isinstance(motions[pos], str) and len(motions[pos].strip()) >= 10:
+                        scenes[sc_idx]["i2v_motion_prompt"] = motions[pos].strip()
 
     log_print(f"  ✅ [Gate3-Images] PASS — All {len(audited_paths)} images certified sharp & watermark-clean.")
     return True

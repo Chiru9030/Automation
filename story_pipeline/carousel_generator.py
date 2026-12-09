@@ -85,7 +85,7 @@ def generate_swipeable_carousel(script_data: dict, episode_num: int) -> list[Pat
         draw.text((w - 110, 100), pill_text, fill=(255, 230, 0, 255), font=font_pill, anchor="mm")
 
         # 2. Top Channel Watermark
-        draw.text((60, 100), "CURIOSITY UNIVERSE ⚡", fill=(255, 255, 255, 220), font=font_pill, anchor="lm")
+        draw.text((60, 100), "CURIOSITY UNIVERSE | SHORTS", fill=(255, 255, 255, 220), font=font_pill, anchor="lm")
 
         # 3. Lower-Third Dark Glass Card for Narrative Text
         card_h = 440
@@ -115,11 +115,11 @@ def generate_swipeable_carousel(script_data: dict, episode_num: int) -> list[Pat
 
         # 5. Slide Footer Action
         if slide_num == 1:
-            draw.text((w // 2, card_y0 + card_h - 55), "SWIPE FOR THE TRUTH 👉", fill=(255, 230, 0, 255), font=font_pill, anchor="mm")
+            draw.text((w // 2, card_y0 + card_h - 55), "SWIPE FOR THE TRUTH ->", fill=(255, 230, 0, 255), font=font_pill, anchor="mm")
         elif slide_num == len(beats):
-            draw.text((w // 2, card_y0 + card_h - 55), "💬 WHAT WOULD YOU DO? COMMENT BELOW!", fill=(0, 230, 255, 255), font=font_pill, anchor="mm")
+            draw.text((w // 2, card_y0 + card_h - 55), "WHAT DO YOU THINK? COMMENT BELOW", fill=(0, 230, 255, 255), font=font_pill, anchor="mm")
         else:
-            draw.text((w // 2, card_y0 + card_h - 55), f"BEAT #{slide_num} • SWIPE NEXT 👉", fill=(200, 200, 200, 240), font=font_pill, anchor="mm")
+            draw.text((w // 2, card_y0 + card_h - 55), f"BEAT #{slide_num} | SWIPE NEXT ->", fill=(200, 200, 200, 240), font=font_pill, anchor="mm")
 
         slide_path = carousel_out_dir / f"slide_{slide_num}.jpg"
         flat_slide_path = OUTPUT_DIR / f"carousel_ep_{episode_num}_slide_{slide_num}.jpg"

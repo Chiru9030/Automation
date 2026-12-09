@@ -40,7 +40,7 @@ DEFAULT_RULES: dict[str, Any] = {
     "avoid_patterns": [
         "Never open with slow filler ('Today we...', 'In this video...') — hit immediate tension or discovery on word 1.",
         "Keep spoken script total strictly between 75 and 125 words so pacing stays punchy under 50 seconds.",
-        "Keep identical character_dna and visual_anchor tokens across all 5-6 scenes to prevent subject drift.",
+        "Keep consistent visual subject and lighting anchor (character_dna + visual_anchor) across scenes without forcing human characters into pure science/cosmos visuals.",
         "Never include watermark words, logos, or text badges in visual_prompt / video_prompt.",
     ],
     "winning_patterns": [
@@ -143,7 +143,7 @@ def learn_from_rejection(gate_name: str, reason: str, script_data: dict | None =
     elif "hook" in low:
         new_rule = "Open Scene 1 with an immediate stakes-first discovery, paradox, or tension fact under 18 words (no slow throat-clearing)."
     elif "continuity" in low or "dna" in low:
-        new_rule = "Repeat the protagonist's exact clothing/features (character_dna) in every scene video_prompt."
+        new_rule = "Keep consistent visual subject and lighting anchor (character_dna + visual_anchor) across scenes matching the topic domain."
     elif "frozen" in low or "diff=" in low or ("clip" in low and "motion" in low):
         new_rule = "Every video_prompt must specify bold camera movement plus moving foreground elements (sparks, waves, debris)."
     elif "sync" in low or "subtitle" in low or "marginv" in low:

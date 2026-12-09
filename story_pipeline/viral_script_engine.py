@@ -136,26 +136,38 @@ def generate_viral_script(
 
 
 def ensure_video_prompts_and_motion(script_data: dict) -> dict:
-    """Guarantees every scene carries invariant character DNA, explicit lens optics, and physical kinematics."""
+    """Guarantees every scene carries invariant visual subject continuity, lens optics, and physical kinematics."""
     topic = script_data.get("episode_title") or script_data.get("topic") or "Cinematic Short"
     t_lower = topic.lower()
 
-    char_dna = script_data.get("character_dna", "")
-    vis_anchor = script_data.get("visual_anchor", "")
+    char_dna = (script_data.get("character_dna") or "").strip()
+    vis_anchor = (script_data.get("visual_anchor") or "").strip()
 
-    if not char_dna or len(char_dna.strip()) < 20:
-        if any(k in t_lower for k in ["freeze", "time", "pause", "clock", "temporal"]):
-            char_dna = "A young man in a dark charcoal streetwear hoodie with modern sleek black sunglasses and wavy dark hair"
-            vis_anchor = "Frozen modern metropolis under deep midnight navy and glowing cyan volumetric rim lighting, suspended raindrops and shattered giant Roman-numeral clock in the sky"
+    is_documentary = any(
+        k in t_lower
+        for k in (
+            "planet", "star", "telescope", "galaxy", "space", "orbit", "cosmic", "mars", "moon",
+            "sun", "ai", "claude", "chip", "cpu", "gpu", "quantum", "server", "code", "pharma",
+            "antibiotic", "bacteria", "virus", "dna", "ocean", "Earth", "climate", "volcano",
+            "physics", "engine", "robot", "scientist", "nasa", "discovered", "found",
+        )
+    ) or any(
+        k in t_lower for k in ("why ", "how ", "inside ")
+    )
+
+    if len(char_dna) < 20:
+        if is_documentary:
+            char_dna = f"High-detail photographic focal subject representing {topic[:70]} under crisp natural lighting"
         elif any(k in t_lower for k in ["space", "jupiter", "saturn", "moon", "cosmic", "black hole", "astronaut"]):
-            char_dna = "Astronaut in sleek matte-white NASA deep-space EVA suit with neon-amber shoulder striping and a reflective gold-mirrored visor"
-            vis_anchor = "Jupiter colossal crimson vortex atmosphere, violent electrical storm lighting, Unreal Engine 5 render, 8k"
-        elif any(k in t_lower for k in ["gravity", "fall", "float", "orbit", "earth"]):
-            char_dna = "Young athletic protagonist in casual black streetwear jacket struggling against anti-gravity forces"
-            vis_anchor = "Urban cityscape where cars, water, and debris are suspended and drifting into the sky, volumetric lighting, Unreal Engine 5 render, 8k"
+            char_dna = "Astronaut in sleek matte-white NASA deep-space EVA suit with amber shoulder striping and reflective gold visor"
         else:
-            char_dna = "Charismatic determined protagonist in modern streetwear with expressive features and sharp styling"
-            vis_anchor = "Atmospheric high-contrast cinematic environment with volumetric lighting and deep color grading, Unreal Engine 5 render, 8k"
+            char_dna = f"Central cinematic subject illustrating {topic[:65]} with consistent textures and sharp silhouette"
+
+    if len(vis_anchor) < 15:
+        if any(k in t_lower for k in ["space", "planet", "star", "telescope", "cosmic", "moon", "orbit"]):
+            vis_anchor = "Deep cobalt night cosmos with crisp pinpoint starlight and cool volumetric rim lighting"
+        else:
+            vis_anchor = "Rich atmospheric documentary environment with balanced contrast, crisp depth of field, and natural color grading"
 
     script_data["character_dna"] = char_dna
     script_data["visual_anchor"] = vis_anchor
@@ -176,30 +188,33 @@ def ensure_video_prompts_and_motion(script_data: dict) -> dict:
     ]
 
     lens_cycle = [
-        "24mm anamorphic wide angle lens, low-angle perspective",
-        "10mm ultra-wide lens, dynamic expansive perspective",
-        "35mm prime macro lens, intense close-up reaction",
-        "50mm cinema lens, dramatic medium shot",
-        "10mm wide-angle epic scope pull-back lens",
+        "24mm anamorphic wide angle lens, steady perspective",
+        "35mm cinema wide lens, balanced documentary framing",
+        "50mm prime lens, crisp foreground subject focus",
+        "35mm prime lens, medium depth-of-field tracking shot",
+        "24mm wide-angle pull-back lens, expansive reveal",
     ]
 
     kinematics_cycle = [
-        "stepping forward through frozen traffic with hand outstretched in extreme foreshortening, floating raindrops",
-        "walking calmly past frozen pedestrians stuck mid-stride as suspended liquid droplets drift in mid-air",
-        "reaching upward with trembling hands as darkness creeps across face, light beams freezing like solid luminescent rods",
-        "clutching throat gasping for breath as frozen oxygen crystals resist inhalation, collapsing to one knee",
-        "plummeting backward as giant temporal clock vibrates violently, fracturing into blinding cyan sparks",
+        "gliding slowly forward as subtle atmospheric light and ambient particles drift cleanly",
+        "tracking smoothly left-to-right across layered foreground and background depth planes",
+        "tilting gently upward while subtle highlights shimmer naturally across surface textures",
+        "pushing steadily closer onto fine physical details with balanced continuous motion",
+        "pulling gradually wider to reveal full environmental scale without distortion",
     ]
 
     lens_tokens = ["10mm", "12mm", "14mm", "16mm", "24mm", "28mm", "35mm", "50mm", "85mm", "anamorphic", "ultra-wide", "macro", "telephoto"]
     kinematics_tokens = [
         "falling", "fall", "tumbling", "tumble", "plunging", "plunge", "surging", "surge",
+        "filtering", "filter", "swirling", "swirl", "fracturing", "fracture", "collapsing", "collapse",
+        "rippling", "ripple", "lunging", "lunge", "sweeping", "sweep", "moving", "move",
+        "pushing", "push", "running", "run", "descending", "descend", "accelerating", "accelerate",
+        "drifting", "drift", "shattering", "shatter", "spinning", "spin", "plummeting", "plummet",
+        "floating", "float", "racing", "race", "diving", "dive", "cutting", "cut", "vibrating", "vibrate", "hovering", "hover",
+        "turning", "turn", "stepping", "step", "walking", "walk", "reaching", "reach", "stumbling", "stumble",
         "reacting", "react", "gesturing", "gesture", "holding", "hold", "pointing", "point",
-        "turning", "turn", "shaking", "shake", "stumbling", "stumble", "leaning", "lean",
-        "lunging", "lunge", "moving", "move", "running", "run", "drifting", "drift", "spinning", "spin",
-        "looking", "look", "stepping", "step", "walking", "walk", "reaching", "reach",
-        "clutching", "clutch", "collapsing", "collapse", "plummeting", "plummet", "fracturing", "fracture",
-        "floating", "float", "vibrating", "vibrate", "sweeping", "sweep"
+        "shaking", "shake", "leaning", "lean", "looking", "look", "gliding", "glide", "tilting", "tilt",
+        "pulling", "pull", "tracking", "track", "shimmering", "shimmer",
     ]
 
     for idx, sc in enumerate(scenes):
@@ -210,22 +225,24 @@ def ensure_video_prompts_and_motion(script_data: dict) -> dict:
         if not sc.get("camera_motion"):
             sc["camera_motion"] = cam_cycle[idx % len(cam_cycle)]
 
-        vp = sc.get("video_prompt", "")
+        vp = (sc.get("video_prompt") or "").strip()
         lens_spec = lens_cycle[idx % len(lens_cycle)]
         motion_spec = kinematics_cycle[idx % len(kinematics_cycle)]
 
-        has_lens = any(tok in vp.lower() for tok in lens_tokens)
-        has_kine = any(tok in vp.lower() for tok in kinematics_tokens)
-        has_dna = any(w in vp.lower() for w in char_dna.lower().split()[:3])
+        if len(vp) < 20:
+            sq = (sc.get("search_query") or sc.get("visual_prompt") or topic)[:80]
+            vp = f"{lens_spec}, {sq}, {motion_spec}, {vis_anchor}"
+        else:
+            has_lens = any(tok in vp.lower() for tok in lens_tokens)
+            has_kine = any(tok in vp.lower() for tok in kinematics_tokens)
+            if not has_lens:
+                vp = f"{lens_spec}, {vp}"
+            if not has_kine:
+                vp = f"{vp.rstrip('., ')}, {motion_spec}"
 
-        if not vp or not has_lens or not has_kine or not has_dna:
-            cam = sc.get("camera_motion")
-            sc["video_prompt"] = (
-                f"Cinematic {lens_spec}, {char_dna} {motion_spec}, "
-                f"set in {vis_anchor}, volumetric atmospheric god rays, ray tracing, Unreal Engine 5 render, 8k vertical 9:16"
-            )
+        sc["video_prompt"] = vp
         if not sc.get("visual_prompt"):
-            sc["visual_prompt"] = f"{lens_spec} of {char_dna}, {motion_spec}, {vis_anchor}, 8k render"
+            sc["visual_prompt"] = vp[:240]
 
         if not sc.get("sfx"):
             sfx_cycle = ["impact_boom", "whoosh", "pop", "dramatic-pulse", "riser"]

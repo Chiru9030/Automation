@@ -173,6 +173,37 @@ class Gen2UpgradeTests(unittest.TestCase):
             self.assertEqual(ctype, "web")
             self.assertEqual(cfg["web"]["redirect_uris"], ["http://localhost:8080/"])
 
+    def test_documentary_prompts_preserve_subject_without_freeze_slop(self) -> None:
+        from story_pipeline.viral_script_engine import ensure_video_prompts_and_motion
+        script = {
+            "topic": "Claude found a new dwarf planet candidate in telescope data",
+            "scenes": [
+                {"narration": f"Fact number {i} about telescope imagery in outer orbit.", "video_prompt": "Observatory dome open toward deep night stars"}
+                for i in range(1, 6)
+            ],
+        }
+        out = ensure_video_prompts_and_motion(script)
+        for sc in out["scenes"]:
+            vp_low = sc["video_prompt"].lower()
+            self.assertNotIn("clutching throat", vp_low)
+            self.assertNotIn("frozen oxygen", vp_low)
+            self.assertIn("observatory dome", vp_low)
+
+    def test_i2v_prompt_prefers_grounded_vision_motion(self) -> None:
+        from story_pipeline.text_to_video_engine import _build_video_prompt
+        from story_pipeline.hd_image_engine import _build_unsplash_query
+        sc = {
+            "video_prompt": "Bald researcher choking in neon lab",
+            "i2v_motion_prompt": "Slow pan across glowing observatory telescope dome beneath starry Milky Way",
+            "image_source": "unsplash",
+            "camera_motion": "smooth-zoom-in",
+        }
+        res = _build_video_prompt(sc, is_t2v=False)
+        self.assertIn("observatory telescope dome", res.lower())
+        self.assertNotIn("choking", res.lower())
+        q = _build_unsplash_query("", search_query="AI neural network data")
+        self.assertNotIn(" ai ", f" {q.lower()} ")
+
 
 if __name__ == "__main__":
     unittest.main()

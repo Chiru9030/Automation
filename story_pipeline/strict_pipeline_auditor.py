@@ -568,7 +568,7 @@ def audit_final_rendered_video(mp4_path: Path, ass_path: Path | None = None) -> 
                     if t_val < -40.0:
                         raise QualityAuditError(
                             f"Tail Silence Rejection: Final 5 seconds of video is silent ({t_val} dB)! "
-                            f"Dead air detected in 53s-58s window."
+                            f"Dead air detected in tail window."
                         )
 
         # 3.2 EBU R128 Integrated Loudness Gate (-16 to -12 LUFS, target -14.0 LUFS)
@@ -659,7 +659,7 @@ def audit_final_rendered_video(mp4_path: Path, ass_path: Path | None = None) -> 
 
     log_print(f"[AUDITOR] [GATE-5] Final Video 100% Certified for Production:")
     log_print(f"   • Resolution: 1080x1920 (9:16 Vertical)")
-    log_print(f"   • Duration: {duration:.2f}s (Strictly within 50.0s - 58.5s)")
+    log_print(f"   • Duration: {duration:.2f}s (Verified Shorts Runtime 20.0s - 58.5s)")
     log_print(f"   • Size: {size / 1_000_000:.1f} MB")
     log_print(f"   • Audio: AAC Stereo Audible (Non-silent, Voice + BGM + SFX)")
     log_print(f"   • Visual Content: Verified Multi-Point Colorful Motion (0% Blank, 0% Frozen)")

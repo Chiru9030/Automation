@@ -27,7 +27,8 @@ VIDEO_MASTER_SUFFIX = (
 VIDEO_NEGATIVE_PROMPT = (
     "static image, no motion, frozen, text overlay, watermark, "
     "horizontal letterbox, 16:9, bad anatomy, blurry, artifacts, "
-    "abrupt cut, flash, strobing, duplicate frames, low quality"
+    "morphing, melted face, extra limbs, hallucinated person, floating blobs, "
+    "ghosting, typography, poster, abrupt cut, flash, strobing, duplicate frames, low quality"
 )
 
 # ─── DURATION TARGETS BY SCENE NUMBER ────────────────────────────────────────

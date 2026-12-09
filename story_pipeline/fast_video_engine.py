@@ -408,5 +408,5 @@ def render_fast_story_video(script_data: dict, out_mp4: Path) -> Path:
     visuals_only.unlink(missing_ok=True)
 
     elapsed = time.time() - t0
-    log_print(f"✅ [Lightning Video Engine] 60-second video rendered in {elapsed:.1f} seconds! -> {out_mp4.name}")
+    log_print(f"✅ [Lightning Video Engine] {total_sec:.1f}s video rendered in {elapsed:.1f} seconds! -> {out_mp4.name}")
     return out_mp4

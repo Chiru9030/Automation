@@ -362,7 +362,7 @@ def route_vision_json_audit(
                 "model": "nvidia/nemotron-3.5-super-vl-120b-a12b",
                 "messages": [{"role": "user", "content": content_blocks}],
                 "temperature": temperature,
-                "max_tokens": 512,
+                "max_tokens": 900,
                 "chat_template_kwargs": {"enable_thinking": False},
             }
             req = urllib.request.Request(

@@ -59,7 +59,9 @@ def auto_heal_pipeline_state() -> list[str]:
             actions.append("Raised image_retry_delay_seconds -> 35s after recurring 429")
 
         g2_hits = sum(1 for r in recent if "gate2" in str(r.get("error_message", "")).lower())
-        if g2_hits >= 2:
+        existing_rules = load_learned_rules().get("avoid_patterns", [])
+        target_g2_rule = "Never extrapolate or invent unverified statistics or domain-alien disasters; cite ONLY exact facts from the headline."
+        if g2_hits >= 2 and target_g2_rule not in existing_rules:
             learn_from_rejection("Auto-Heal Gate2", "strict critic score quality density hallucination")
             actions.append("Reinforced anti-hallucination/density rule from Gate2 history")
 

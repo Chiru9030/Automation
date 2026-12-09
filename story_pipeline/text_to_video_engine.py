@@ -108,14 +108,27 @@ def _clean_secret(name: str) -> str:
     return (os.getenv(name) or "").strip().strip("'").strip('"')
 
 
-def _build_video_prompt(scene: dict) -> str:
+def _build_video_prompt(scene: dict, is_t2v: bool = True) -> str:
+    motion = scene.get("camera_motion", "smooth-zoom-in")
+    cam_desc = CAMERA_MOTION_MAP.get(motion, CAMERA_MOTION_MAP["smooth-zoom-in"])
+    if not is_t2v:
+        grounded_motion = (scene.get("i2v_motion_prompt") or "").strip()
+        if grounded_motion:
+            return (
+                f"{grounded_motion.rstrip('.')}, {cam_desc}, "
+                "preserve exact visible subjects and composition, subtle realistic motion only, zero morphing, no added people or faces"
+            )
+        if scene.get("image_source") in ("unsplash", "nasa"):
+            subject = (scene.get("image_caption") or scene.get("search_query") or "the scene")[:110]
+            return (
+                f"Subtle continuous natural motion matching {subject}, {cam_desc}, "
+                "preserve exact photographic scene and composition, zero morphing, no added characters or faces"
+            )
     base = (
         scene.get("video_prompt")
         or scene.get("visual_prompt")
         or f"{scene.get('narration', '')[:110]}, cinematic scene"
     )
-    motion = scene.get("camera_motion", "smooth-zoom-in")
-    cam_desc = CAMERA_MOTION_MAP.get(motion, CAMERA_MOTION_MAP["smooth-zoom-in"])
     return f"{base.rstrip('.')}, {cam_desc}, {VIDEO_MASTER_SUFFIX}"
 
 
@@ -1138,8 +1151,8 @@ def generate_scene_video(
             _SCENE_ENGINE_TAGS[beat] = "Cached Clip"
             return output_path, "cached"
 
-    prompt = _build_video_prompt(scene)
     is_t2v = video_mode == "t2v" or img_path is None or not img_path.exists()
+    prompt = _build_video_prompt(scene, is_t2v=is_t2v)
     log_print(f"\n🎬 [VideoEngine] Scene {beat} ({'T2V' if is_t2v else 'I2V'}) — exact target {target_duration:.2f}s")
     log_print(f"   Prompt: {prompt[:95]}...")
 

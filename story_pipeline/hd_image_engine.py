@@ -64,6 +64,14 @@ LOCAL_SD_TURBO_ACTIVE = True
 _SD_TURBO_PIPE = None
 _SD_TURBO_LOCK = threading.Lock()
 _USED_UNSPLASH_IDS: set[str] = set()
+_USED_NASA_IDS: set[str] = set()
+_IMAGE_META_LOCK = threading.Lock()
+_IMAGE_META: dict[str, tuple[str, str]] = {}
+
+
+def _record_image_meta(output_path: Path, source: str, caption: str = "") -> None:
+    with _IMAGE_META_LOCK:
+        _IMAGE_META[str(output_path)] = (source, caption[:160])
 
 
 def _strip_camera_boilerplate(text: str) -> str:
@@ -97,10 +105,23 @@ def _build_clip_subject_prompt(prompt: str, narration: str = "", search_query: s
 
 
 def _build_unsplash_query(prompt: str, narration: str = "", search_query: str = "", beat_num: int = 1) -> str:
-    """Extracts 2-4 concrete visual search keywords for Unsplash (zero camera-lens terms)."""
+    """Extracts 2-4 concrete visual search keywords for Unsplash (zero camera-lens or poster words)."""
+    def _clean_stock_terms(raw_q: str) -> list[str]:
+        tokens_out: list[str] = []
+        for w in _strip_camera_boilerplate(raw_q).split():
+            wl = re.sub(r"[^a-z0-9-]", "", w.lower())
+            if wl in ("ai", "a.i.", "llm", "gpt", "claude", "gemini"):
+                for rep in ("computer", "server", "technology"):
+                    if rep not in tokens_out:
+                        tokens_out.append(rep)
+            elif len(wl) >= 2 and wl not in tokens_out:
+                tokens_out.append(wl)
+        return tokens_out
+
     if search_query and len(_strip_camera_boilerplate(search_query).split()) >= 2:
-        words = _strip_camera_boilerplate(search_query).split()[:4]
-        return " ".join(words)
+        words = _clean_stock_terms(search_query)[:4]
+        if len(words) >= 2:
+            return " ".join(words)
 
     stop = {
         "the", "and", "for", "with", "that", "this", "from", "into", "over", "under", "your",
@@ -115,7 +136,11 @@ def _build_unsplash_query(prompt: str, narration: str = "", search_query: str = 
     }
     raw_src = _strip_camera_boilerplate(f"{narration} {prompt}".lower())
     tokens = []
-    for tok in re.findall(r"[a-z0-9]{3,}", raw_src):
+    for tok in re.findall(r"[a-z0-9]{2,}", raw_src):
+        if tok in ("ai", "ml"):
+            tok = "technology"
+        elif len(tok) < 3:
+            continue
         if tok not in stop and not tok.endswith("mm") and tok not in tokens:
             tokens.append(tok)
     if len(tokens) >= 3:
@@ -404,8 +429,9 @@ def generate_flux_hf_space(prompt: str, output_path: Path, seed: int = 42) -> bo
     if hf_token:
         hf_token = hf_token.strip().strip("'").strip('"')
 
-    clean_p = sanitize_for_ai_filter(prompt)
+    clean_p = _build_clip_subject_prompt(prompt)
     spaces_config = [
+        ("Tongyi-MAI/Z-Image-Turbo", "/generate", "zimage"),
         ("black-forest-labs/FLUX.1-schnell", "/infer", "flux"),
         ("evalstate/flux1_schnell", "/infer", "flux"),
     ]
@@ -423,7 +449,17 @@ def generate_flux_hf_space(prompt: str, output_path: Path, seed: int = 42) -> bo
                 client = Client(space_name, token=tok, headers={"Authorization": f"Bearer {tok}"} if tok else None)
 
                 def _predict():
-                    if model_type == "flux":
+                    if model_type == "zimage":
+                        return client.predict(
+                            prompt=clean_p[:300],
+                            resolution="720x1280 ( 9:16 )",
+                            seed=seed,
+                            steps=8,
+                            shift=3.0,
+                            random_seed=True,
+                            api_name=api_endpoint,
+                        )
+                    elif model_type == "flux":
                         return client.predict(
                             prompt=clean_p[:300],
                             seed=seed,
@@ -441,21 +477,24 @@ def generate_flux_hf_space(prompt: str, output_path: Path, seed: int = 42) -> bo
                         )
 
                 result_tuple = call_with_timeout(_predict, timeout_sec=35)
-                res_path = (
-                    result_tuple[0]
-                    if isinstance(result_tuple, (tuple, list))
-                    else (result_tuple.get("path") if isinstance(result_tuple, dict) else result_tuple)
-                )
+                first_item = result_tuple[0] if isinstance(result_tuple, (tuple, list)) and result_tuple else result_tuple
+                if isinstance(first_item, list) and first_item:
+                    first_item = first_item[0]
+                if isinstance(first_item, dict):
+                    res_path = (first_item.get("image") or {}).get("path") if isinstance(first_item.get("image"), dict) else (first_item.get("image") or first_item.get("path"))
+                else:
+                    res_path = first_item
 
-                if res_path and Path(res_path).exists():
-                    with Image.open(res_path) as im:
+                if res_path and Path(str(res_path)).exists():
+                    with Image.open(str(res_path)) as im:
                         im_std = standardize_to_1080x1920(im.convert("RGB"))
                         im_std.save(output_path, "JPEG", quality=95)
                     if output_path.exists() and output_path.stat().st_size > 25_000:
                         log_print(f"[IMAGE-ENGINE] [TIER-2] {space_name} ({mode}) rendered {output_path.name} successfully!")
+                        _record_image_meta(output_path, "ai", clean_p[:140])
                         try:
                             from story_pipeline.telegram_notifier import RUN_TRACKER
-                            RUN_TRACKER.set_model_used("Visuals", f"HF {space_name}")
+                            RUN_TRACKER.record_stage_model("Visuals", f"HF {space_name.split('/')[-1]}", is_backup=not _POLLINATIONS_IMAGE_ACTIVE)
                         except Exception as _exc:
                             log_recoverable_error("story_pipeline/hd_image_engine.py:375", _exc)
                         return True
@@ -546,6 +585,7 @@ def generate_sd_turbo_local(
 
         if output_path.exists() and output_path.stat().st_size > 25_000:
             log_print(f"[IMAGE-ENGINE] [TIER-3] Local SD-Turbo rendered {output_path.name} successfully!")
+            _record_image_meta(output_path, "ai", clip_prompt[:140])
             try:
                 from story_pipeline.telegram_notifier import RUN_TRACKER
                 RUN_TRACKER.record_stage_model("Visuals", "SD-Turbo 2-Step", is_backup=(not _POLLINATIONS_IMAGE_ACTIVE), retries=(0 if _POLLINATIONS_IMAGE_ACTIVE else 1))
@@ -606,6 +646,7 @@ def generate_pollinations_clean(prompt: str, output_path: Path, seed: int = 42) 
                     temp_raw = output_path.with_suffix(".tmp.jpg")
                     temp_raw.write_bytes(data)
                     if _strip_corner_and_save(temp_raw, output_path):
+                        _record_image_meta(output_path, "ai", prompt[:140])
                         try:
                             from story_pipeline.telegram_notifier import RUN_TRACKER
                             RUN_TRACKER.record_stage_model("Visuals", "Pollinations Free (Sana)", is_backup=False)
@@ -632,6 +673,68 @@ def generate_pollinations_clean(prompt: str, output_path: Path, seed: int = 42) 
 _UNSPLASH_ACTIVE = True
 
 
+def generate_nasa_hd(
+    prompt: str,
+    output_path: Path,
+    beat_num: int = 1,
+    narration: str = "",
+    search_query: str = "",
+) -> bool:
+    """Fetches authentic 1080x1920 NASA archival space photography when topic is astronomy/space."""
+    combined = f"{search_query} {narration} {prompt}".lower()
+    space_tokens = (
+        "planet", "dwarf planet", "telescope", "observatory", "galaxy", "nebula", "star",
+        "mars", "jupiter", "saturn", "venus", "moon", "lunar", "solar", "comet",
+        "asteroid", "orbit", "astronaut", "spacecraft", "cosmos", "nasa", "exoplanet",
+    )
+    if not any(tok in combined for tok in space_tokens):
+        return False
+
+    try:
+        query = _build_unsplash_query(prompt, narration=narration, search_query=search_query, beat_num=beat_num)
+        q_enc = urllib.parse.quote(query)
+        api_url = f"https://images-api.nasa.gov/search?q={q_enc}&media_type=image&page_size=10"
+        req = urllib.request.Request(api_url, headers={"User-Agent": "AutonomousShortsPipeline/2.0"})
+        with urllib.request.urlopen(req, timeout=12, context=_SSL_CONTEXT) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+        items = (payload.get("collection") or {}).get("items") or []
+        for item in items:
+            data_list = item.get("data") or []
+            links = item.get("links") or []
+            if not data_list or not links:
+                continue
+            nasa_id = str(data_list[0].get("nasa_id") or "")
+            if nasa_id in _USED_NASA_IDS:
+                continue
+            title = str(data_list[0].get("title") or query)
+            if any(bad in title.lower() for bad in ("chart", "diagram", "graph", "poster", "logo", "infographic")):
+                continue
+            img_href = next((lk.get("href") for lk in links if lk.get("href")), None)
+            if not img_href:
+                continue
+            temp_raw = output_path.with_suffix(".nasa.jpg")
+            with urllib.request.urlopen(urllib.request.Request(img_href, headers={"User-Agent": "AutonomousShortsPipeline/2.0"}), timeout=18, context=_SSL_CONTEXT) as ir:
+                temp_raw.write_bytes(ir.read())
+            with Image.open(temp_raw) as im:
+                im_std = standardize_to_1080x1920(im.convert("RGB"))
+                im_std.save(output_path, "JPEG", quality=95)
+            temp_raw.unlink(missing_ok=True)
+            if output_path.exists() and output_path.stat().st_size > 25_000:
+                if nasa_id:
+                    _USED_NASA_IDS.add(nasa_id)
+                _record_image_meta(output_path, "nasa", title)
+                log_print(f"[IMAGE-ENGINE] [NASA HD] Authentic photography fetched for '{query}' -> {output_path.name}")
+                try:
+                    from story_pipeline.telegram_notifier import RUN_TRACKER
+                    RUN_TRACKER.record_stage_model("Visuals", "NASA HD Archive", is_backup=(not _POLLINATIONS_IMAGE_ACTIVE), retries=(0 if _POLLINATIONS_IMAGE_ACTIVE else 1))
+                except Exception as _exc:
+                    log_recoverable_error("story_pipeline/hd_image_engine.py:nasa_tracker", _exc)
+                return True
+    except Exception as exc:
+        log_recoverable_error("hd_image_engine.nasa_hd", exc)
+    return False
+
+
 def generate_unsplash_hd(
     prompt: str,
     output_path: Path,
@@ -645,22 +748,41 @@ def generate_unsplash_hd(
     if not _UNSPLASH_ACTIVE or not access_key:
         return False
 
+    graphic_ban = (
+        "letter", "typography", "alphabet", "font", "poster", "logo", "quote",
+        "word", "template", "signage", "text", "graphic design", "minimalist text",
+        "mock", "frame mockup", "neon sign",
+    )
+
     try:
         query = _build_unsplash_query(prompt, narration=narration, search_query=search_query, beat_num=beat_num)
         q_enc = urllib.parse.quote(query)
-        api_url = f"https://api.unsplash.com/search/photos?query={q_enc}&orientation=portrait&per_page=8&client_id={access_key}"
+        api_url = (
+            f"https://api.unsplash.com/search/photos?query={q_enc}&orientation=portrait"
+            f"&content_filter=high&per_page=10&client_id={access_key}"
+        )
         req = urllib.request.Request(api_url, headers={"User-Agent": "AutonomousShortsPipeline/2.0"})
         with urllib.request.urlopen(req, timeout=12, context=_SSL_CONTEXT) as resp:
             payload = json.loads(resp.read().decode("utf-8"))
         results = payload.get("results") or []
         if not results:
             return False
-        pick = next((r for r in results if r.get("id") not in _USED_UNSPLASH_IDS), results[(beat_num - 1) % len(results)])
+
+        def _is_clean_photo(item: dict) -> bool:
+            if item.get("id") in _USED_UNSPLASH_IDS:
+                return False
+            meta_txt = f"{item.get('alt_description') or ''} {item.get('description') or ''} {item.get('slug') or ''}".lower()
+            return not any(b in meta_txt for b in graphic_ban)
+
+        pick = next((r for r in results if _is_clean_photo(r)), None)
+        if pick is None:
+            pick = next((r for r in results if r.get("id") not in _USED_UNSPLASH_IDS), results[(beat_num - 1) % len(results)])
         if pick.get("id"):
             _USED_UNSPLASH_IDS.add(pick["id"])
         img_url = (pick.get("urls") or {}).get("regular") or (pick.get("urls") or {}).get("full")
         if not img_url:
             return False
+        caption = str(pick.get("alt_description") or pick.get("description") or query)
         temp_raw = output_path.with_suffix(".unsplash.jpg")
         with urllib.request.urlopen(urllib.request.Request(img_url, headers={"User-Agent": "AutonomousShortsPipeline/2.0"}), timeout=20, context=_SSL_CONTEXT) as ir:
             temp_raw.write_bytes(ir.read())
@@ -669,6 +791,7 @@ def generate_unsplash_hd(
             im_std.save(output_path, "JPEG", quality=95)
         temp_raw.unlink(missing_ok=True)
         if output_path.exists() and output_path.stat().st_size > 25_000:
+            _record_image_meta(output_path, "unsplash", caption)
             log_print(f"[IMAGE-ENGINE] [Unsplash HD] Crisp photography fetched for '{query}' -> {output_path.name}")
             try:
                 from story_pipeline.telegram_notifier import RUN_TRACKER
@@ -707,14 +830,23 @@ def generate_hd_image(
     )
     has_unsplash = bool((os.getenv("UNSPLASH_ACCESS_KEY") or "").strip())
 
-    # 2. For real-world documentaries when Unsplash key exists, crisp Unsplash HD avoids blurry 1-step anatomy artifacts
+    # 2. Space/astronomy topics: real NASA imagery costs zero ZeroGPU quota and has zero poster clutter
+    if (not is_unreal_fantasy) and (not alt_mode):
+        if generate_nasa_hd(prompt, output_path, beat_num=beat_num, narration=narration, search_query=search_query):
+            return output_path
+
+    # 3. For real-world documentaries when Unsplash key exists, crisp photography preserves ZeroGPU quota for I2V video
     prefer_unsplash = has_unsplash and (not is_unreal_fantasy) and (not alt_mode)
     if prefer_unsplash:
         if generate_unsplash_hd(prompt, output_path, beat_num=beat_num, narration=narration, search_query=search_query):
             return output_path
+        if generate_flux_hf_space(prompt, output_path, seed=seed):
+            return output_path
         if generate_sd_turbo_local(prompt, output_path, seed=seed, narration=narration, search_query=search_query):
             return output_path
     else:
+        if generate_flux_hf_space(prompt, output_path, seed=seed):
+            return output_path
         if generate_sd_turbo_local(prompt, output_path, seed=seed, narration=narration, search_query=search_query):
             return output_path
         if generate_unsplash_hd(prompt, output_path, beat_num=beat_num, narration=narration, search_query=search_query):
@@ -798,13 +930,19 @@ def _process_single_scene_image(beat: dict, episode_num: int) -> dict:
             f"Publication halted by Zero-Upload Safety Guard."
         )
 
+    with _IMAGE_META_LOCK:
+        src_tag, cap_txt = _IMAGE_META.get(str(out_file), ("ai", ""))
     beat["image_url"] = f"images/{out_file.name}"
+    beat["image_source"] = src_tag
+    if cap_txt:
+        beat["image_caption"] = cap_txt
     return beat
 
 
 def generate_all_beat_images(beats: list[dict], episode_num: int) -> list[dict]:
     """Generates enhanced visuals for all scenes/beats concurrently with active quality auditing."""
     _USED_UNSPLASH_IDS.clear()
+    _USED_NASA_IDS.clear()
     PUBLIC_IMAGES_DIR.mkdir(parents=True, exist_ok=True)
     log_print(f"\n🎨 [Image Engine] Batch-generating {len(beats)} rapid-cut scene visuals...")
 

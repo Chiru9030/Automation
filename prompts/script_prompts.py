@@ -36,11 +36,11 @@ EPISODE: #{ep_num}
 
 ═══ REQUIRED FIELDS ═══
 • top_hook_banner: bold headline under 55 characters.
-• character_dna: invariant protagonist visual appearance.
+• character_dna: invariant visual subject signature (for science/space/tech stories without a human hero, describe the central recurring subject/environment & palette in >=20 chars instead of inventing a random human).
 • visual_anchor: unified environment + lighting palette across all scenes.
 • For EVERY scene:
-  - search_query: 2-4 plain concrete visual nouns for stock/image lookup (NO camera/lighting words, e.g. "silicon microchip server", "deep ocean hydrothermal vent").
-  - video_prompt: 40-65 word visual prompt putting the CORE SUBJECT & ACTION FIRST, plus lens token + UE5 lighting at the end.
+  - search_query: 2-4 concrete real-world photography nouns for stock/NASA lookup (never abstract words like "AI" or camera words — e.g. "server room glowing racks", "astronomical observatory telescope stars", "microscope petri dish bacteria").
+  - video_prompt: 35-55 word prompt putting the CORE CONCRETE VISUAL SUBJECT & NATURAL PHYSICAL MOTION FIRST (match documentaries naturally; do NOT force fake people into astronomy/hardware shots), plus lens token at the end.
   - visual_prompt: concise 20-30 word subject-first visual description.
   - camera_motion: one of [smooth-zoom-in, smooth-lateral-pan-right, vertical-tilt-reveal,
     dramatic-pulse, climax-pull-back, loop-convergence-zoom].
