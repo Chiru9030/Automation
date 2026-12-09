@@ -769,7 +769,9 @@ _BROLL_BANNED_TERMS = (
     "fosdem", "wikimania", "libreoffice", "speech", "lecture", "panel", "debate",
     "press", "briefing", "podcast", "webcam", "vlog", "anchor", "parliament",
     "senate", "congress", "newsroom", "tedx", "keynote", "talk", "symposium",
-    "ceremony", "press conference", "announcement",
+    "ceremony", "press conference", "announcement", "protest", "occupy",
+    "rally", "demonstration", "march", "riot", "selfie", "parade", "festival",
+    "concert", "election", "campaign",
 )
 
 
@@ -805,7 +807,7 @@ def _try_wikimedia_video(scene: dict, target_duration: float, output_path: Path)
                 if not _is_clean_broll_title(title_low):
                     continue
                 hits = sum(1 for w in q_words if w in title_low)
-                if hits < 1:
+                if hits < len(q_words):
                     continue
                 vi = (page.get("videoinfo") or [{}])[0]
                 vw = int(vi.get("width") or 0)
@@ -856,7 +858,7 @@ def _try_archive_video(scene: dict, target_duration: float, output_path: Path) -
             for doc in docs:
                 ident = doc.get("identifier")
                 title_low = str(doc.get("title", "")).lower()
-                if not ident or not _is_clean_broll_title(title_low) or not any(w in title_low for w in q_words):
+                if not ident or not _is_clean_broll_title(title_low) or not all(w in title_low for w in q_words):
                     continue
                 meta_url = f"https://archive.org/metadata/{urllib.parse.quote(str(ident))}/files"
                 with urllib.request.urlopen(urllib.request.Request(meta_url, headers={"User-Agent": HEADERS_JSON["User-Agent"]}), timeout=10, context=_SSL_CONTEXT) as mr:

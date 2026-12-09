@@ -50,8 +50,9 @@ def upload_to_youtube(
         credentials = Credentials.from_authorized_user_file(str(token_path))
         youtube = build("youtube", "v3", credentials=credentials)
     except Exception as e_cred:
-        log_print(f"\n⚠️ [YouTube Auth Error] Failed to initialize credentials: {e_cred}")
-        return f"[AUTH_EXPIRED] Invalid or expired YouTube credentials ({e_cred}). Please refresh via generate_tokens.py."
+        hint = " (YOUTUBE_TOKENS secret must be full OAuth JSON from generate_tokens.py --youtube --push-gh, not client_secret)" if "Expecting value" in str(e_cred) else ""
+        log_print(f"\n⚠️ [YouTube Auth Error] Failed to initialize credentials: {e_cred}{hint}")
+        return f"[AUTH_EXPIRED] Invalid or expired YouTube credentials ({e_cred}{hint}). Please refresh via generate_tokens.py."
 
     chosen_privacy = privacy_status or os.getenv("YOUTUBE_PRIVACY_STATUS", "public")
     # YouTube Data API enforces a strict hard ceiling of 100 characters for video titles

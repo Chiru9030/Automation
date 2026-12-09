@@ -214,6 +214,7 @@ class Gen2UpgradeTests(unittest.TestCase):
         from story_pipeline.text_to_video_engine import _is_clean_broll_title
         self.assertFalse(_is_clean_broll_title("file:jill malandrino - stock exchange correspondent.webm"))
         self.assertFalse(_is_clean_broll_title("file:libreoffice conference talk.webm"))
+        self.assertFalse(_is_clean_broll_title("file:occupy wall street protest march.webm"))
         self.assertTrue(_is_clean_broll_title("file:time-lapse milky way observatory telescope.webm"))
 
 
