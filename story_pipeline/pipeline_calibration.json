@@ -6,7 +6,7 @@
   "audio_speed_rate": "+0%",
   "strict_llm_min_score": 7.5,
   "video_min_motion_diff": 3.5,
-  "total_failures_triaged": 4,
+  "total_failures_triaged": 5,
   "total_episodes_scored": 8,
-  "last_failure_timestamp": "2026-12-09T09:26:55.014025+00:00"
+  "last_failure_timestamp": "2026-12-09T10:06:00.960030+00:00"
 }
