@@ -717,115 +717,133 @@ def _try_nasa_video(scene: dict, target_duration: float, output_path: Path) -> b
     return False
 
 
-_BROLL_STOPWORDS = {"with", "from", "that", "this", "into", "over", "shot", "wide", "macro", "angle", "close", "dark", "light", "cinematic", "render", "very", "just", "grabbed", "piece", "through", "camera", "view"}
+_BROLL_STOPWORDS = {
+    "with", "from", "that", "this", "into", "over", "shot", "wide", "macro",
+    "angle", "close", "dark", "light", "cinematic", "render", "very", "just",
+    "grabbed", "piece", "through", "camera", "view", "digital", "glowing", "scene",
+}
 
 
-def _extract_broll_keywords(scene: dict) -> list[str]:
-    """Extracts 2-3 clean concrete search nouns from search_query, falling back to visual_prompt/narration."""
+def _extract_broll_query_variants(scene: dict) -> list[list[str]]:
+    """Returns ordered 2-3 noun query sets from search_query -> visual_prompt -> narration."""
+    all_words: list[str] = []
     for src_key in ("search_query", "visual_prompt", "narration"):
         raw = str(scene.get(src_key) or "").lower()
-        tokens = [
-            w.strip(".,!?;:\"'()[]")
-            for w in raw.split()
-        ]
-        cleaned = [w for w in tokens if len(w) >= 4 and w.isalpha() and w not in _BROLL_STOPWORDS]
-        # Deduplicate while preserving order
-        uniq = list(dict.fromkeys(cleaned))
-        if len(uniq) >= 2:
-            return uniq[:3]
-    return []
+        for tok in raw.split():
+            w = tok.strip(".,!?;:\"'()[]")
+            if len(w) >= 4 and w.isalpha() and w not in _BROLL_STOPWORDS and w not in all_words:
+                all_words.append(w)
+                if len(all_words) >= 6:
+                    break
+        if len(all_words) >= 4:
+            break
+
+    if len(all_words) < 2:
+        return []
+    candidates = [all_words[:3], all_words[:2], all_words[1:3], all_words[2:4]]
+    variants: list[list[str]] = []
+    seen: set[tuple[str, ...]] = set()
+    for grp in candidates:
+        t = tuple(grp)
+        if len(grp) >= 2 and t not in seen:
+            seen.add(t)
+            variants.append(grp)
+    return variants
 
 
 def _try_wikimedia_video(scene: dict, target_duration: float, output_path: Path) -> bool:
-    """Zero-key Wikimedia Commons public-domain video search (strict filename match check)."""
+    """Zero-key Wikimedia Commons public-domain video search (progressive 3->2 noun fallback)."""
     if not _CIRCUIT["wikimedia_video"]:
         return False
-    words = _extract_broll_keywords(scene)
-    if len(words) < 2:
+    variants = _extract_broll_query_variants(scene)
+    if not variants:
         return False
-    query = " ".join(words)
     try:
-        url = "https://commons.wikimedia.org/w/api.php?" + urllib.parse.urlencode({
-            "action": "query",
-            "generator": "search",
-            "gsrsearch": f"filetype:video {query}",
-            "gsrnamespace": "6",
-            "gsrlimit": "4",
-            "prop": "videoinfo",
-            "viprop": "url|mime|duration|size",
-            "format": "json",
-        })
-        req = urllib.request.Request(url, headers={"User-Agent": HEADERS_JSON["User-Agent"]})
-        with urllib.request.urlopen(req, timeout=10, context=_SSL_CONTEXT) as resp:
-            pages = (json.loads(resp.read().decode("utf-8")).get("query") or {}).get("pages") or {}
-        for page in pages.values():
-            title_low = str(page.get("title", "")).lower()
-            if not any(w in title_low for w in words):
-                continue
-            vi = (page.get("videoinfo") or [{}])[0]
-            if int(vi.get("size") or 0) > 45_000_000:
-                continue
-            vid_url = vi.get("url")
-            if not vid_url:
-                continue
-            vid_url = _encode_remote_url(vid_url)
-            if vid_url in _USED_BROLL_URLS:
-                continue
-            tmp = output_path.with_suffix(".wiki.mp4")
-            try:
-                if _stream_remote_clip_slice(vid_url, tmp, target_duration) and _save_and_validate_ai_clip(tmp, output_path, target_duration, f"Wikimedia Video ({query})"):
-                    _USED_BROLL_URLS.add(vid_url)
-                    return True
-            finally:
-                tmp.unlink(missing_ok=True)
+        for q_words in variants:
+            query = " ".join(q_words)
+            url = "https://commons.wikimedia.org/w/api.php?" + urllib.parse.urlencode({
+                "action": "query",
+                "generator": "search",
+                "gsrsearch": f"filetype:video {query}",
+                "gsrnamespace": "6",
+                "gsrlimit": "4",
+                "prop": "videoinfo",
+                "viprop": "url|mime|duration|size",
+                "format": "json",
+            })
+            req = urllib.request.Request(url, headers={"User-Agent": HEADERS_JSON["User-Agent"]})
+            with urllib.request.urlopen(req, timeout=10, context=_SSL_CONTEXT) as resp:
+                pages = (json.loads(resp.read().decode("utf-8")).get("query") or {}).get("pages") or {}
+            for page in pages.values():
+                title_low = str(page.get("title", "")).lower()
+                hits = sum(1 for w in q_words if w in title_low)
+                if hits < 1:
+                    continue
+                vi = (page.get("videoinfo") or [{}])[0]
+                if int(vi.get("size") or 0) > 45_000_000:
+                    continue
+                vid_url = vi.get("url")
+                if not vid_url:
+                    continue
+                vid_url = _encode_remote_url(vid_url)
+                if vid_url in _USED_BROLL_URLS:
+                    continue
+                tmp = output_path.with_suffix(".wiki.mp4")
+                try:
+                    if _stream_remote_clip_slice(vid_url, tmp, target_duration) and _save_and_validate_ai_clip(tmp, output_path, target_duration, f"Wikimedia Video ({query})"):
+                        _USED_BROLL_URLS.add(vid_url)
+                        return True
+                finally:
+                    tmp.unlink(missing_ok=True)
     except Exception as exc:
         log_recoverable_error("text_to_video_engine.wikimedia_video", exc)
     return False
 
 
 def _try_archive_video(scene: dict, target_duration: float, output_path: Path) -> bool:
-    """Zero-key Internet Archive public-domain HD footage search (matches visual nouns)."""
+    """Zero-key Internet Archive public-domain HD footage search (progressive noun fallback)."""
     if not _CIRCUIT.get("archive_video", True):
         return False
-    words = _extract_broll_keywords(scene)
-    if len(words) < 2:
+    variants = _extract_broll_query_variants(scene)
+    if not variants:
         return False
-    sq = " ".join(words)
-    query = " AND ".join(words)
     try:
-        search_url = "https://archive.org/advancedsearch.php?" + urllib.parse.urlencode({
-            "q": f"({query}) AND mediatype:movies AND format:h.264",
-            "fl[]": "identifier,title",
-            "sort[]": "downloads desc",
-            "rows": "4",
-            "output": "json",
-        })
-        req = urllib.request.Request(search_url, headers={"User-Agent": HEADERS_JSON["User-Agent"]})
-        with urllib.request.urlopen(req, timeout=10, context=_SSL_CONTEXT) as resp:
-            docs = ((json.loads(resp.read().decode("utf-8")).get("response") or {}).get("docs")) or []
-        for doc in docs:
-            ident = doc.get("identifier")
-            title_low = str(doc.get("title", "")).lower()
-            if not ident or not any(w in title_low for w in words):
-                continue
-            meta_url = f"https://archive.org/metadata/{urllib.parse.quote(str(ident))}/files"
-            with urllib.request.urlopen(urllib.request.Request(meta_url, headers={"User-Agent": HEADERS_JSON["User-Agent"]}), timeout=10, context=_SSL_CONTEXT) as mr:
-                files = (json.loads(mr.read().decode("utf-8"))).get("result") or []
-            mp4s = [
-                f"https://archive.org/download/{urllib.parse.quote(str(ident))}/{urllib.parse.quote(str(f.get('name', '')))}"
-                for f in files
-                if str(f.get("name", "")).lower().endswith(".mp4") and int(f.get("size") or 0) < 80_000_000
-            ]
-            cand = next((u for u in mp4s if u not in _USED_BROLL_URLS), None)
-            if not cand:
-                continue
-            tmp = output_path.with_suffix(".arch.mp4")
-            try:
-                if _stream_remote_clip_slice(cand, tmp, target_duration) and _save_and_validate_ai_clip(tmp, output_path, target_duration, f"Archive.org ({sq[:24]})"):
-                    _USED_BROLL_URLS.add(cand)
-                    return True
-            finally:
-                tmp.unlink(missing_ok=True)
+        for q_words in variants[:2]:
+            sq = " ".join(q_words)
+            query = " AND ".join(q_words)
+            search_url = "https://archive.org/advancedsearch.php?" + urllib.parse.urlencode({
+                "q": f"({query}) AND mediatype:movies AND format:h.264",
+                "fl[]": "identifier,title",
+                "sort[]": "downloads desc",
+                "rows": "4",
+                "output": "json",
+            })
+            req = urllib.request.Request(search_url, headers={"User-Agent": HEADERS_JSON["User-Agent"]})
+            with urllib.request.urlopen(req, timeout=10, context=_SSL_CONTEXT) as resp:
+                docs = ((json.loads(resp.read().decode("utf-8")).get("response") or {}).get("docs")) or []
+            for doc in docs:
+                ident = doc.get("identifier")
+                title_low = str(doc.get("title", "")).lower()
+                if not ident or not any(w in title_low for w in q_words):
+                    continue
+                meta_url = f"https://archive.org/metadata/{urllib.parse.quote(str(ident))}/files"
+                with urllib.request.urlopen(urllib.request.Request(meta_url, headers={"User-Agent": HEADERS_JSON["User-Agent"]}), timeout=10, context=_SSL_CONTEXT) as mr:
+                    files = (json.loads(mr.read().decode("utf-8"))).get("result") or []
+                mp4s = [
+                    f"https://archive.org/download/{urllib.parse.quote(str(ident))}/{urllib.parse.quote(str(f.get('name', '')))}"
+                    for f in files
+                    if str(f.get("name", "")).lower().endswith(".mp4") and int(f.get("size") or 0) < 80_000_000
+                ]
+                cand = next((u for u in mp4s if u not in _USED_BROLL_URLS), None)
+                if not cand:
+                    continue
+                tmp = output_path.with_suffix(".arch.mp4")
+                try:
+                    if _stream_remote_clip_slice(cand, tmp, target_duration) and _save_and_validate_ai_clip(tmp, output_path, target_duration, f"Archive.org ({sq[:24]})"):
+                        _USED_BROLL_URLS.add(cand)
+                        return True
+                finally:
+                    tmp.unlink(missing_ok=True)
     except Exception as exc:
         log_recoverable_error("text_to_video_engine.archive_video", exc)
     return False
