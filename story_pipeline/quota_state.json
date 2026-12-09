@@ -1,5 +1,5 @@
 {
-  "pt_date": "2026-12-08",
+  "pt_date": "2026-12-09",
   "pt_month": "2026-12",
   "youtube_daily_quota_limit": 10000,
   "youtube_daily_max_uploads_cap": 10,
@@ -7,14 +7,14 @@
   "youtube_units_today": 0,
   "youtube_quota_exhausted_today": false,
   "monthly_youtube_uploads": 0,
-  "monthly_episodes_rendered": 3,
-  "daily_i2v_clips": 0,
-  "daily_t2v_clips": 3,
-  "daily_parallax_clips": 12,
+  "monthly_episodes_rendered": 4,
+  "daily_i2v_clips": 5,
+  "daily_t2v_clips": 0,
+  "daily_parallax_clips": 0,
   "plan_notes": {
     "flow_daily_free_credits": 50,
     "flow_monthly_extra_credits": 1000,
     "cadence_target": "Every ~4h (at least every 5h), max valid daily quota"
   },
-  "last_updated_utc": "2026-12-09T05:56:47.295130+00:00"
+  "last_updated_utc": "2026-12-09T09:08:50.071193+00:00"
 }
