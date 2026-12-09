@@ -216,6 +216,7 @@ def render_fast_story_video(script_data: dict, out_mp4: Path) -> Path:
     ep_num = script_data.get("episode", 1)
     banner = script_data.get("top_hook_banner") or ""
     r_opts = script_data.get("riddle_options") or (scenes[0].get("riddle_options") if scenes else None)
+    from story_pipeline.kinetic_subtitle_engine import enforce_non_overlapping_ass_file
     if not (ass_path.exists() and ass_path.stat().st_size > 200 and "[Events]" in ass_path.read_text(encoding="utf-8", errors="replace")):
         compile_kinetic_subtitles(scenes, ass_path, episode_num=ep_num, top_hook_banner=banner, riddle_options=r_opts)
         try:
@@ -224,6 +225,7 @@ def render_fast_story_video(script_data: dict, out_mp4: Path) -> Path:
             append_hud_and_progress_to_ass(ass_path, category=script_data.get("genre", ""), total_duration=actual_dur, episode_num=ep_num)
         except Exception as _exc:
             log_recoverable_error("story_pipeline/fast_video_engine.py:hud_overlay", _exc)
+    enforce_non_overlapping_ass_file(ass_path, min_gap_sec=0.02)
     log_print(f"  ✨ Frame-Accurate discrete kinetic subtitles ready (Ep #{ep_num}, Banner: '{banner[:35]}'): {ass_path.name}")
 
     # Step 4: Multi-Track Audio Mixing (Voiceovers + Ducked Music + SFX)
@@ -248,7 +250,7 @@ def render_fast_story_video(script_data: dict, out_mp4: Path) -> Path:
             label = f"[vo_{audio_stream_idx}]"
             if idx == len(scenes) - 1:
                 filter_inputs.append(
-                    f"[{audio_stream_idx}:a]areverse,silenceremove=start_periods=1:start_duration=0.05:start_threshold=-45dB,areverse,adelay={offset_ms}|{offset_ms},volume=1.0{label}"
+                    f"[{audio_stream_idx}:a]areverse,silenceremove=start_periods=1:start_duration=0.06:start_threshold=-55dB,areverse,apad=pad_dur=0.14,adelay={offset_ms}|{offset_ms},volume=1.0{label}"
                 )
             else:
                 filter_inputs.append(f"[{audio_stream_idx}:a]adelay={offset_ms}|{offset_ms},volume=1.0{label}")
@@ -356,6 +358,7 @@ def render_fast_story_video(script_data: dict, out_mp4: Path) -> Path:
     filter_inputs.append("[bgm_raw][voice_ctrl]sidechaincompress=threshold=0.018:ratio=11:attack=6:release=320[ducked_bgm]")
 
     total_sec = min(sum(sc.get("duration_in_frames", 348) for sc in scenes) / 30.0, 58.0)
+    render_sec = min(58.5, total_sec + 0.15)
 
     if sfx_labels:
         filter_inputs.append(f"{''.join(sfx_labels)}amix=inputs={len(sfx_labels)}:normalize=0:dropout_transition=0,volume=0.85[sfx_bus]")
@@ -363,7 +366,7 @@ def render_fast_story_video(script_data: dict, out_mp4: Path) -> Path:
     else:
         filter_inputs.append("[voice_bus][ducked_bgm]amix=inputs=2:normalize=0:dropout_transition=0,alimiter=limit=0.92,loudnorm=I=-14:TP=-1.0:LRA=7[amix_raw]")
     filter_inputs.append(
-        f"[amix_raw]atrim=0:{total_sec:.2f},afade=t=in:st=0:d=0.02,afade=t=out:st={max(0.0, total_sec - 0.05):.2f}:d=0.05,areverse,silenceremove=start_periods=1:start_duration=0.04:start_threshold=-50dB,areverse[aout]"
+        f"[amix_raw]atrim=0:{render_sec:.2f},areverse,silenceremove=start_periods=1:start_duration=0.06:start_threshold=-55dB,areverse,apad=pad_dur=0.14,atrim=0:{render_sec:.2f},afade=t=in:st=0:d=0.02,afade=t=out:st={max(0.0, render_sec - 0.06):.2f}:d=0.06[aout]"
     )
 
     audio_filter_graph = ";".join(filter_inputs)
@@ -380,7 +383,7 @@ def render_fast_story_video(script_data: dict, out_mp4: Path) -> Path:
         "ffmpeg", "-y",
         "-i", str(visuals_only),
         *audio_inputs,
-        "-filter_complex", f"[0:v]ass=filename='{escaped_ass}':fontsdir='{escaped_fonts}'[vout];{audio_filter_graph}",
+        "-filter_complex", f"[0:v]tpad=stop_mode=clone:stop_duration=0.15,ass=filename='{escaped_ass}':fontsdir='{escaped_fonts}'[vout];{audio_filter_graph}",
         "-map", "[vout]",
         "-map", "[aout]",
         "-c:v", encoder,
@@ -388,7 +391,7 @@ def render_fast_story_video(script_data: dict, out_mp4: Path) -> Path:
         "-c:a", "aac",
         "-b:a", "256k",
         "-ar", "48000",
-        "-t", f"{total_sec:.2f}",
+        "-t", f"{render_sec:.2f}",
         "-pix_fmt", "yuv420p",
         str(out_mp4),
     ]
@@ -401,7 +404,7 @@ def render_fast_story_video(script_data: dict, out_mp4: Path) -> Path:
             "ffmpeg", "-y",
             "-i", str(visuals_only),
             *audio_inputs,
-            "-filter_complex", f"[0:v]ass=filename='{escaped_ass}':fontsdir='{escaped_fonts}'[vout];{audio_filter_graph}",
+            "-filter_complex", f"[0:v]tpad=stop_mode=clone:stop_duration=0.15,ass=filename='{escaped_ass}':fontsdir='{escaped_fonts}'[vout];{audio_filter_graph}",
             "-map", "[vout]",
             "-map", "[aout]",
             "-c:v", "libx264",
@@ -410,7 +413,7 @@ def render_fast_story_video(script_data: dict, out_mp4: Path) -> Path:
             "-c:a", "aac",
             "-b:a", "256k",
             "-ar", "48000",
-            "-t", f"{total_sec:.2f}",
+            "-t", f"{render_sec:.2f}",
             "-pix_fmt", "yuv420p",
             str(out_mp4),
         ]

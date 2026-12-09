@@ -6,11 +6,203 @@ Extracts exact millisecond neural word timings and locks total duration strictly
 from story_pipeline.structured_log import log_print, log_recoverable_error
 
 import asyncio
+import difflib
+import re
 import subprocess
 from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 PUBLIC_AUDIO_DIR = BASE_DIR / "video-app" / "public" / "audio"
+
+_ONES = [
+    "zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine",
+    "ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen",
+    "eighteen", "nineteen",
+]
+_TENS = ["", "", "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety"]
+_HW_PREFIXES = {
+    "intel", "amd", "ibm", "nvidia", "arm", "mos", "zilog", "motorola", "geforce",
+    "rtx", "gtx", "rx", "ryzen", "core", "pentium", "celeron", "xeon", "chip",
+    "microchip", "processor", "coprocessor", "cpu", "gpu", "series", "model", "chipset",
+}
+_CHEMICAL_SKIP = {"co2", "h2o", "o2", "n2", "ch4", "no2", "so2", "nh3", "c02"}
+
+
+def _two_digit_words(n: int, leading_oh: bool = False) -> str:
+    if n < 0 or n > 99:
+        return str(n)
+    if n == 0:
+        return "oh" if leading_oh else "zero"
+    if n < 10:
+        return f"oh {_ONES[n]}" if leading_oh else _ONES[n]
+    if n < 20:
+        return _ONES[n]
+    t, r = divmod(n, 10)
+    return _TENS[t] if r == 0 else f"{_TENS[t]} {_ONES[r]}"
+
+
+def _expand_chip_digits(digits: str) -> str:
+    """Renders 4-5 digit hardware/chip model codes consistently (e.g., 8087 -> eighty eighty seven)."""
+    if len(digits) == 4:
+        hi, lo = int(digits[:2]), int(digits[2:])
+        if lo == 0:
+            return f"{_two_digit_words(hi)} hundred"
+        return f"{_two_digit_words(hi)} {_two_digit_words(lo, leading_oh=True)}"
+    if len(digits) == 5 and digits.startswith("80"):
+        return f"eighty {_ONES[int(digits[2])]} {_two_digit_words(int(digits[3:]), leading_oh=True)}"
+    return digits
+
+
+def _strip_possessive(core: str) -> tuple[str, str]:
+    m = re.match(r"^(.*?)((?:'s|’s|s'|s’))$", core)
+    if m and m.group(1):
+        base, poss = m.groups()
+        if poss in ("'s", "’s"):
+            return base, poss
+    return core, ""
+
+
+def collect_episode_chip_tokens(beats: list[dict]) -> set[str]:
+    """Scans all beats to catch 4-5 digit model numbers even when a later beat omits the brand word."""
+    chip_tokens: set[str] = set()
+    for b in beats or []:
+        words = re.sub(r"\s+", " ", str(b.get("narration") or "")).split()
+        for idx, tok in enumerate(words):
+            core_raw = tok.strip(".,!?;:\"'()[]")
+            core, _ = _strip_possessive(core_raw)
+            if not core.isdigit() or len(core) not in (4, 5):
+                continue
+            val = int(core)
+            prev_clean = _strip_possessive(words[idx - 1].strip(".,!?;:\"'()-[]"))[0].lower() if idx > 0 else ""
+            if len(core) == 5 and core.startswith("80") and core.endswith("86"):
+                chip_tokens.add(core)
+            elif len(core) == 4 and (
+                prev_clean in _HW_PREFIXES
+                or ((val < 1400 or val > 2099) and val % 1000 != 0)
+            ):
+                chip_tokens.add(core)
+    return chip_tokens
+
+
+def normalize_text_for_tts(text: str, chip_tokens: set[str] | None = None) -> tuple[str, list[tuple[str, list[str]]]]:
+    """
+    Rewrites technical chip/model numbers deterministically so Edge-TTS uses identical pronunciation
+    across every scene while tracking display-to-spoken token alignment for captions.
+    """
+    known_chips = chip_tokens if chip_tokens is not None else collect_episode_chip_tokens([{"narration": text}])
+    orig_tokens = text.split()
+    mapping: list[tuple[str, list[str]]] = []
+    spoken_parts: list[str] = []
+
+    for tok in orig_tokens:
+        m = re.match(r"^([^A-Za-z0-9]*)(.*?)([^A-Za-z0-9]*)$", tok)
+        pfx, core_raw, sfx = m.groups() if m else ("", tok, "")
+        core, poss = _strip_possessive(core_raw)
+        core_low = core.lower()
+        spoken_core = core
+
+        if core.isdigit() and core in known_chips:
+            spoken_core = _expand_chip_digits(core)
+        else:
+            alpha_num = re.match(r"^([A-Za-z]{1,4})-?(\d{1,4})$", core)
+            if alpha_num and core_low not in _CHEMICAL_SKIP:
+                letters, digits = alpha_num.groups()
+                d_val = int(digits)
+                if len(digits) == 4 and (d_val < 1400 or d_val > 2099) and d_val % 1000 != 0:
+                    d_spoken = _expand_chip_digits(digits)
+                elif d_val == 100:
+                    d_spoken = "one hundred"
+                elif d_val == 200:
+                    d_spoken = "two hundred"
+                elif d_val < 100:
+                    d_spoken = _two_digit_words(d_val, leading_oh=(len(digits) == 2 and digits.startswith("0")))
+                elif len(digits) == 3 and digits.endswith("00"):
+                    d_spoken = f"{_ONES[int(digits[0])]} hundred"
+                else:
+                    d_spoken = digits
+                spoken_core = f"{letters} {d_spoken}"
+
+        spoken_tok = f"{pfx}{spoken_core}{poss}{sfx}".strip()
+        sub_words = [w for w in spoken_tok.split() if w] or [tok]
+        mapping.append((tok, sub_words))
+        spoken_parts.append(" ".join(sub_words))
+
+    return " ".join(spoken_parts), mapping
+
+
+def _align_word_boundaries_to_display(
+    raw_words: list[dict],
+    token_map: list[tuple[str, list[str]]],
+    dur_sec: float,
+    fps: int = 30,
+) -> list[dict]:
+    """Maps spoken Edge-TTS WordBoundary spans back to the exact original display tokens."""
+    if not token_map:
+        return raw_words
+    flat_expected: list[str] = []
+    owners: list[int] = []
+    for orig_idx, (_, sub_words) in enumerate(token_map):
+        for sw in sub_words:
+            flat_expected.append(re.sub(r"[^a-z0-9]", "", sw.lower()))
+            owners.append(orig_idx)
+
+    if raw_words and len(raw_words) == len(owners):
+        grouped: dict[int, list[dict]] = {}
+        for pos, rw in enumerate(raw_words):
+            grouped.setdefault(owners[pos], []).append(rw)
+        out: list[dict] = []
+        for idx, (orig_tok, _) in enumerate(token_map):
+            grp = grouped.get(idx)
+            if not grp:
+                continue
+            s_s = float(grp[0]["start_sec"])
+            e_s = float(grp[-1]["end_sec"])
+            out.append({
+                "word": orig_tok,
+                "start_sec": s_s,
+                "end_sec": e_s,
+                "start_frame": max(0, int(round(s_s * fps))),
+                "end_frame": max(1, int(round(e_s * fps))),
+            })
+        if out:
+            return out
+
+    if raw_words:
+        raw_norm = [re.sub(r"[^a-z0-9]", "", str(rw.get("word", "")).lower()) for rw in raw_words]
+        sm = difflib.SequenceMatcher(None, flat_expected, raw_norm)
+        orig_spans: dict[int, list[tuple[float, float]]] = {}
+        for tag, i1, i2, j1, j2 in sm.get_opcodes():
+            if j1 == j2 or i1 == i2:
+                continue
+            span = raw_words[j1:j2]
+            seg_len = max(1, i2 - i1)
+            for offset_i in range(i1, i2):
+                k = min(len(span) - 1, int(((offset_i - i1) / seg_len) * len(span)))
+                rw = span[k]
+                orig_spans.setdefault(owners[offset_i], []).append((float(rw["start_sec"]), float(rw["end_sec"])))
+
+        n_orig = len(token_map)
+        out = []
+        prev_end = 0.0
+        for idx, (orig_tok, _) in enumerate(token_map):
+            spans = orig_spans.get(idx)
+            if spans:
+                s_s = max(prev_end, spans[0][0])
+                e_s = max(s_s + 0.03, spans[-1][1])
+            else:
+                step = dur_sec / max(1, n_orig)
+                s_s = max(prev_end, idx * step)
+                e_s = max(s_s + 0.03, (idx + 1) * step)
+            prev_end = e_s
+            out.append({
+                "word": orig_tok,
+                "start_sec": s_s,
+                "end_sec": e_s,
+                "start_frame": max(0, int(round(s_s * fps))),
+                "end_frame": max(1, int(round(e_s * fps))),
+            })
+        return out
+    return []
 
 # Curated warm broadcast narrators (1 consistent master narrator per episode; 2nd character reserved only for dialogue skits)
 VOICE_SUITES = [
@@ -123,6 +315,7 @@ async def synthesize_beat_audios(beats: list[dict], episode_num: int = 1) -> lis
     tts_backup = False
     tts_retries = 0
     voice_used = VOICE_SUITES[episode_num % len(VOICE_SUITES)]["anchor"]["voice"]
+    episode_chip_tokens = collect_episode_chip_tokens(beats)
 
     for i, beat in enumerate(beats):
         b_num = beat.get("scene_number") or beat.get("beat_number", i + 1)
@@ -143,15 +336,15 @@ async def synthesize_beat_audios(beats: list[dict], episode_num: int = 1) -> lis
         audio_bytes = bytearray()
         raw_words = []
 
-        # Preserve natural dramatic cadence without multi-second stalls
-        import re
+        # Preserve natural dramatic cadence without multi-second stalls & normalize chip/model numbers
         clean_narration = re.sub(r'\.{2,}', ', ', narration)
         clean_narration = re.sub(r'—|–', ', ', clean_narration)
         clean_narration = re.sub(r'\s+', ' ', clean_narration).strip()
+        spoken_narration, token_map = normalize_text_for_tts(clean_narration, chip_tokens=episode_chip_tokens)
 
         try:
             audio_bytes, raw_words = await _collect_tts_stream(
-                edge_tts, clean_narration, cfg["voice"], cfg["rate"], cfg["pitch"], fps=fps
+                edge_tts, spoken_narration, cfg["voice"], cfg["rate"], cfg["pitch"], fps=fps
             )
             if i == 0:
                 voice_used = cfg["voice"]
@@ -166,7 +359,7 @@ async def synthesize_beat_audios(beats: list[dict], episode_num: int = 1) -> lis
                 log_recoverable_error("neural_audio_engine.tracker", _exc)
             log_print(f"⚠️ TTS notice on {cfg['voice']} ({e_tts}), retrying with default neural voice...")
             audio_bytes, raw_words = await _collect_tts_stream(
-                edge_tts, clean_narration, "en-US-ChristopherNeural", cfg["rate"], "+0Hz", fps=fps
+                edge_tts, spoken_narration, "en-US-ChristopherNeural", cfg["rate"], "+0Hz", fps=fps
             )
 
         audio_path.write_bytes(audio_bytes)
@@ -177,7 +370,7 @@ async def synthesize_beat_audios(beats: list[dict], episode_num: int = 1) -> lis
             audio_path.rename(temp_raw)
             master_chain = (
                 "aresample=48000,"
-                "areverse,silenceremove=start_periods=1:start_duration=0.04:start_threshold=-46dB,areverse,"
+                "areverse,silenceremove=start_periods=1:start_duration=0.06:start_threshold=-55dB,areverse,"
                 "highpass=f=85,"
                 "equalizer=f=135:t=q:w=1.0:g=2.0,"
                 "equalizer=f=400:t=q:w=1.6:g=-2.2,"
@@ -201,6 +394,8 @@ async def synthesize_beat_audios(beats: list[dict], episode_num: int = 1) -> lis
 
         dur_sec = get_audio_duration(audio_path)
 
+        raw_words = _align_word_boundaries_to_display(raw_words, token_map, dur_sec, fps=fps)
+
         # Fallback word timestamps if boundaries missing
         if not raw_words:
             words_list = clean_narration.split()
@@ -216,8 +411,9 @@ async def synthesize_beat_audios(beats: list[dict], episode_num: int = 1) -> lis
                     "end_frame": max(1, int(round(e_s * fps))),
                 })
 
-        # Tight energetic inter-scene breath (0.12s) eliminating sluggish dead pauses between cuts
-        dur_frames = max(30, int(round((dur_sec + 0.12) * fps)))
+        # Tight energetic inter-scene breath (0.12s); extra tail cushion (0.24s) on final beat prevents syllable clip
+        tail_pad = 0.24 if i == len(beats) - 1 else 0.12
+        dur_frames = max(30, int(round((dur_sec + tail_pad) * fps)))
 
         beat["audio_url"] = f"audio/{audio_filename}"
         beat["audio_duration_sec"] = round(dur_sec, 2)

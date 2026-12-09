@@ -164,7 +164,7 @@ def render_with_remotion(cmd: list, cwd: str, out_file: Path) -> bool:
     return False
 
 
-PIPELINE_VERSION = "v2.3.0"
+PIPELINE_VERSION = "v2.4.1"
 
 def process_next_story(custom_topic: str | None = None, publish: bool = True) -> dict:
     RUN_TRACKER.reset()

@@ -290,7 +290,50 @@ def _normalize_and_extend_to_duration(input_path: Path, output_path: Path, targe
         return False
 
 
-def _save_and_validate_ai_clip(raw_clip: Path, output_path: Path, target_duration: float, tag: str) -> bool:
+def _audit_broll_clip_vision(clip_path: Path, scene: dict, tag: str) -> bool:
+    """Extracts 1 midpoint frame from B-roll video and verifies subject match via Gate3-Vision."""
+    if not clip_path.exists():
+        return False
+    mid_sec = max(0.2, _probe_duration(clip_path) * 0.5)
+    mid_jpg = clip_path.with_suffix(".broll_mid.jpg")
+    try:
+        subprocess.run(
+            ["ffmpeg", "-y", "-ss", f"{mid_sec:.2f}", "-i", str(clip_path), "-frames:v", "1", "-q:v", "2", str(mid_jpg)],
+            check=True,
+            capture_output=True,
+            timeout=15,
+        )
+        from story_pipeline.strict_auditor_v2 import audit_broll_frame_vision
+        expected_sub = str(
+            scene.get("search_query")
+            or scene.get("visual_prompt")
+            or scene.get("narration")
+            or ""
+        )
+        ok, reason = audit_broll_frame_vision(
+            mid_jpg,
+            expected_subject=expected_sub,
+            narration=str(scene.get("narration") or ""),
+            source_tag=tag,
+        )
+        if not ok:
+            log_print(f"  ⚠️ [Gate3-Vision B-Roll Reject] {tag} rejected '{clip_path.name}': {reason}")
+            return False
+        return True
+    except Exception as exc:
+        log_recoverable_error("text_to_video_engine.broll_vision", exc)
+        return True
+    finally:
+        mid_jpg.unlink(missing_ok=True)
+
+
+def _save_and_validate_ai_clip(
+    raw_clip: Path,
+    output_path: Path,
+    target_duration: float,
+    tag: str,
+    scene: dict | None = None,
+) -> bool:
     if not raw_clip.exists():
         return False
     if not _verify_ai_motion(raw_clip, min_diff=2.5):
@@ -300,6 +343,9 @@ def _save_and_validate_ai_clip(raw_clip: Path, output_path: Path, target_duratio
         output_path.unlink(missing_ok=True)
         return False
     if not _verify_ai_motion(output_path, min_diff=3.8):
+        output_path.unlink(missing_ok=True)
+        return False
+    if scene is not None and not _audit_broll_clip_vision(output_path, scene, tag):
         output_path.unlink(missing_ok=True)
         return False
     log_print(f"  ✅ [VideoEngine] {tag} certified clip saved ({target_duration:.2f}s): {output_path.name}")
@@ -792,7 +838,7 @@ def _try_nasa_video(scene: dict, target_duration: float, output_path: Path) -> b
                 continue
             tmp = output_path.with_suffix(".nasa.mp4")
             try:
-                if _stream_remote_clip_slice(preferred, tmp, target_duration) and _save_and_validate_ai_clip(tmp, output_path, target_duration, f"NASA Video ({query})"):
+                if _stream_remote_clip_slice(preferred, tmp, target_duration) and _save_and_validate_ai_clip(tmp, output_path, target_duration, f"NASA Video ({query})", scene=scene):
                     _USED_BROLL_URLS.add(preferred)
                     return True
             finally:
@@ -908,7 +954,7 @@ def _try_wikimedia_video(scene: dict, target_duration: float, output_path: Path)
                     continue
                 tmp = output_path.with_suffix(".wiki.mp4")
                 try:
-                    if _stream_remote_clip_slice(vid_url, tmp, target_duration) and _save_and_validate_ai_clip(tmp, output_path, target_duration, f"Wikimedia Video ({query})"):
+                    if _stream_remote_clip_slice(vid_url, tmp, target_duration) and _save_and_validate_ai_clip(tmp, output_path, target_duration, f"Wikimedia Video ({query})", scene=scene):
                         _USED_BROLL_URLS.add(vid_url)
                         return True
                 finally:
@@ -957,7 +1003,7 @@ def _try_archive_video(scene: dict, target_duration: float, output_path: Path) -
                     continue
                 tmp = output_path.with_suffix(".arch.mp4")
                 try:
-                    if _stream_remote_clip_slice(cand, tmp, target_duration) and _save_and_validate_ai_clip(tmp, output_path, target_duration, f"Archive.org ({sq[:24]})"):
+                    if _stream_remote_clip_slice(cand, tmp, target_duration) and _save_and_validate_ai_clip(tmp, output_path, target_duration, f"Archive.org ({sq[:24]})", scene=scene):
                         _USED_BROLL_URLS.add(cand)
                         return True
                 finally:
@@ -1302,8 +1348,16 @@ def generate_scene_video(
         _SCENE_ENGINE_TAGS[beat] = "Archive HD Video"
         return output_path, "t2v"
 
-    # Guaranteed high-motion parallax fallback (requires an image on disk)
+    # Guaranteed high-motion parallax fallback (requires an image on disk; fetch Openverse/Unsplash if absent)
     fb_img = img_path if (img_path and img_path.exists()) else _resolve_fallback_image(beat)
+    if not fb_img.exists():
+        try:
+            from story_pipeline.hd_image_engine import generate_openverse_hd, generate_unsplash_hd
+            q_sub = str(scene.get("search_query") or scene.get("visual_prompt") or "")
+            if not generate_unsplash_hd(q_sub, fb_img, search_query=q_sub):
+                generate_openverse_hd(q_sub, fb_img, search_query=q_sub)
+        except Exception as _img_exc:
+            log_recoverable_error("text_to_video_engine.broll_photo_fallback", _img_exc)
     if not fb_img.exists():
         raise RuntimeError(f"Scene {beat}: Cloud T2V failed and no fallback image exists at {fb_img}.")
 

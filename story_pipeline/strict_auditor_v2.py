@@ -241,15 +241,19 @@ def gate3_image_assets(images_map: dict, scenes: list, run_vision_audit: bool = 
         summary = " | ".join(s.get("narration", "")[:70] for s in scenes[:3])
         for batch_idxs in batches:
             batch_paths = [audited_paths[i] for i in batch_idxs]
+            expected_subjects = " | ".join(
+                f"Image {pos + 1} expected: '{(scenes[sc_i].get('search_query') or scenes[sc_i].get('visual_prompt') or scenes[sc_i].get('narration', ''))[:65]}'"
+                for pos, sc_i in enumerate(batch_idxs)
+            )
             v_prompt = (
-                f"Inspect these {len(batch_paths)} vertical 9:16 images for a Short about: '{summary}'. "
+                f"Inspect these {len(batch_paths)} vertical 9:16 images ({expected_subjects}). Short summary: '{summary}'. "
                 "Check for: (1) ugly watermark logos, (2) severely distorted limbs/blobs, "
                 "(3) flat text/alphabet/typography posters (e.g. giant floating letters/quotes with no photographic scene), "
-                "(4) complete visual irrelevance. "
+                "(4) clear visual/domain mismatch with any image's assigned expected subject (e.g. wrong food/objects/biological cells/unrelated subject). "
                 "Also write ONE short 10-16 word 'i2v_motions' string PER image describing ONLY subtle, realistic physical motion "
                 "of the EXACT objects visible inside that image (do NOT invent people or faces absent from the photo!). "
                 "Output JSON ONLY: "
-                '{"coherent": true/false, "watermark_free": true/false, "has_text_poster": true/false, '
+                '{"coherent": true/false, "subject_match": true/false, "watermark_free": true/false, "has_text_poster": true/false, '
                 '"score": 0-10, "verdict": "PASS"|"FAIL", "issue": "null or reason", "i2v_motions": ["..."]}'
             )
             v_res, v_prov = route_vision_json_audit(batch_paths, v_prompt)
@@ -259,8 +263,9 @@ def gate3_image_assets(images_map: dict, scenes: list, run_vision_audit: bool = 
                     f"score={v_res.get('score')} watermark_free={v_res.get('watermark_free')}"
                 )
                 is_poster = bool(v_res.get("has_text_poster", False))
-                if str(v_res.get("verdict", "")).upper() == "FAIL" or float(v_res.get("score", 8)) < 5.0 or is_poster:
-                    reason = v_res.get("issue") or ("Flat text/typography poster detected" if is_poster else "Visual mismatch")
+                is_mismatch = v_res.get("subject_match") is False or v_res.get("coherent") is False
+                if str(v_res.get("verdict", "")).upper() == "FAIL" or float(v_res.get("score", 8)) < 5.5 or is_poster or is_mismatch:
+                    reason = v_res.get("issue") or ("Flat text/typography poster detected" if is_poster else "Visual subject mismatch")
                     raise AuditFailure("Gate3-Vision", f"Multimodal visual check rejected frames: {reason}")
                 motions = v_res.get("i2v_motions") or []
                 for pos, sc_idx in enumerate(batch_idxs):
@@ -269,6 +274,50 @@ def gate3_image_assets(images_map: dict, scenes: list, run_vision_audit: bool = 
 
     log_print(f"  ✅ [Gate3-Images] PASS — All {len(audited_paths)} images certified sharp & watermark-clean.")
     return True
+
+
+def audit_broll_frame_vision(
+    frame_path: Path,
+    expected_subject: str,
+    narration: str = "",
+    source_tag: str = "B-Roll",
+) -> tuple[bool, str]:
+    """
+    Runs Gate3-Vision object-match check on a midpoint frame extracted from downloaded
+    Wikimedia/Archive.org/NASA B-roll footage so off-domain video clips fall back cleanly.
+    """
+    if not frame_path.exists():
+        return False, "Missing extracted midpoint frame"
+    v_prompt = (
+        f"Inspect this single midpoint frame from stock video ({source_tag}). "
+        f"Expected visual subject: '{(expected_subject or '')[:120]}'. "
+        f"Scene narration context: '{(narration or '')[:140]}'. "
+        "Verify whether the frame ACTUALLY depicts the expected visual domain/objects. "
+        "REJECT (subject_match=false, verdict='FAIL') immediately if it shows biological cells instead of silicon microchips, "
+        "rockets/Moon on a solar scene, talking heads/presenters, text-heavy slides, watermarks, or an unrelated subject. "
+        "Output JSON ONLY: "
+        '{"subject_match": true/false, "watermark_free": true/false, "has_text_poster": true/false, '
+        '"score": 0-10, "verdict": "PASS"|"FAIL", "issue": "null or short mismatch reason"}'
+    )
+    v_res, v_prov = route_vision_json_audit([frame_path], v_prompt)
+    if not v_res:
+        return True, "Vision unavailable (skipped)"
+
+    verdict = str(v_res.get("verdict", "PASS")).upper()
+    score = float(v_res.get("score", 8))
+    subject_ok = v_res.get("subject_match", True) is not False
+    watermark_ok = v_res.get("watermark_free", True) is not False
+    poster = bool(v_res.get("has_text_poster", False))
+    issue = str(v_res.get("issue") or "").strip()
+
+    passed = verdict == "PASS" and score >= 6.0 and subject_ok and watermark_ok and not poster
+    log_print(
+        f"  👁️ [Gate3-Vision B-Roll ({v_prov})] source={source_tag} verdict={verdict} "
+        f"score={score:.1f} subject_match={subject_ok}"
+    )
+    if not passed:
+        return False, issue or f"Object mismatch on {source_tag} frame (score={score:.1f})"
+    return True, "PASS"
 
 
 # ─── GATE 4: HARD VIDEO CLIPS MOTION & DURATION AUDIT ─────────────────────────

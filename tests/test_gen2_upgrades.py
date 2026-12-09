@@ -266,8 +266,105 @@ class Gen2UpgradeTests(unittest.TestCase):
         fast_src = (pathlib.Path(__file__).resolve().parent.parent / "story_pipeline" / "fast_video_engine.py").read_text(encoding="utf-8")
         self.assertIn("setpts=PTS-STARTPTS", fast_src)
         self.assertIn("silenceremove", fast_src)
+        self.assertIn("apad=pad_dur=0.14", fast_src)
+        self.assertIn("tpad=stop_mode=clone:stop_duration=0.15", fast_src)
         sub_src = (pathlib.Path(__file__).resolve().parent.parent / "story_pipeline" / "kinetic_subtitle_engine.py").read_text(encoding="utf-8")
         self.assertIn("TopHookBanner,Anton,56,&H0000E5FF,&H00FFFFFF,&H55080A12", sub_src)
+
+    def test_broll_vision_rejects_mismatched_cells_clip(self) -> None:
+        from unittest import mock
+        from story_pipeline import strict_auditor_v2 as sa2
+        from story_pipeline import text_to_video_engine as t2v
+
+        with tempfile.TemporaryDirectory() as tmp:
+            frame = pathlib.Path(tmp) / "mid.jpg"
+            frame.write_bytes(b"img")
+            with mock.patch.object(
+                sa2,
+                "route_vision_json_audit",
+                return_value=({"subject_match": False, "verdict": "FAIL", "score": 2.5, "issue": "Biological cells instead of silicon wafer"}, "NIM Vision"),
+            ):
+                ok, reason = sa2.audit_broll_frame_vision(frame, expected_subject="silicon wafer microchip circuit", source_tag="Wikimedia Video")
+                self.assertFalse(ok)
+                self.assertIn("Biological cells", reason)
+
+            raw = pathlib.Path(tmp) / "raw.mp4"
+            out = pathlib.Path(tmp) / "out.mp4"
+            raw.write_bytes(b"0" * 60_000)
+            out.write_bytes(b"0" * 60_000)
+            scene = {"search_query": "silicon wafer microchip", "narration": "Tiny silicon wafers computed math."}
+            with mock.patch.object(t2v, "_verify_ai_motion", return_value=True), \
+                 mock.patch.object(t2v, "_normalize_and_extend_to_duration", return_value=True), \
+                 mock.patch.object(t2v, "_audit_broll_clip_vision", return_value=False):
+                self.assertFalse(t2v._save_and_validate_ai_clip(raw, out, 6.0, "Wikimedia Video", scene=scene))
+                self.assertFalse(out.exists())
+
+    def test_subtitles_enforce_strictly_non_overlapping_timings(self) -> None:
+        from story_pipeline.kinetic_subtitle_engine import compile_kinetic_subtitles, _parse_ass_sec
+        with tempfile.TemporaryDirectory() as tmp:
+            ass_p = pathlib.Path(tmp) / "subtitles.ass"
+            beats = [
+                {
+                    "duration_in_frames": 60,
+                    "words": [
+                        {"word": "Inside", "start_frame": 0, "end_frame": 15},
+                        {"word": "modern", "start_frame": 15, "end_frame": 30},
+                        {"word": "business", "start_frame": 30, "end_frame": 45},
+                        {"word": "computing", "start_frame": 45, "end_frame": 59},
+                    ],
+                },
+                {
+                    "duration_in_frames": 60,
+                    "words": [
+                        {"word": "era", "start_frame": 0, "end_frame": 18},
+                        {"word": "changed", "start_frame": 18, "end_frame": 36},
+                    ],
+                },
+            ]
+            compile_kinetic_subtitles(beats, ass_p, episode_num=76, top_hook_banner="HOW ONE TINY CHIP WORKED")
+            cues = []
+            for ln in ass_p.read_text(encoding="utf-8").splitlines():
+                if ln.startswith("Dialogue:") and ",KineticSub," in ln:
+                    cols = ln.split(",", 9)
+                    cues.append((_parse_ass_sec(cols[1]), _parse_ass_sec(cols[2]), cols[9]))
+            self.assertGreaterEqual(len(cues), 5)
+            for idx in range(1, len(cues)):
+                prev_st, prev_en, _ = cues[idx - 1]
+                cur_st, cur_en, _ = cues[idx]
+                self.assertGreater(prev_en, prev_st)
+                self.assertGreater(cur_en, cur_st)
+                self.assertLessEqual(round(prev_en, 2), round(cur_st - 0.02 + 1e-6, 2))
+
+    def test_tts_normalizer_consistent_chip_numbers_and_alignment(self) -> None:
+        from story_pipeline.neural_audio_engine import (
+            collect_episode_chip_tokens,
+            normalize_text_for_tts,
+            _align_word_boundaries_to_display,
+        )
+        beats = [
+            {"narration": "In 1981 the Intel 8087 chip changed math."},
+            {"narration": "Inside 8087's silicon die ran an H100 predecessor."},
+        ]
+        chips = collect_episode_chip_tokens(beats)
+        self.assertIn("8087", chips)
+        self.assertNotIn("1981", chips)
+
+        sp1, map1 = normalize_text_for_tts(beats[0]["narration"], chip_tokens=chips)
+        sp2, map2 = normalize_text_for_tts(beats[1]["narration"], chip_tokens=chips)
+        self.assertIn("1981", sp1)
+        self.assertIn("eighty eighty seven", sp1)
+        self.assertIn("eighty eighty seven's", sp2)
+        self.assertIn("H one hundred", sp2)
+
+        raw = []
+        t = 0.0
+        for sw in sp1.split():
+            raw.append({"word": sw, "start_sec": t, "end_sec": t + 0.2})
+            t += 0.2
+        aligned = _align_word_boundaries_to_display(raw, map1, dur_sec=t)
+        self.assertEqual([w["word"] for w in aligned], beats[0]["narration"].split())
+        chip_word = next(w for w in aligned if w["word"] == "8087")
+        self.assertAlmostEqual(chip_word["end_sec"] - chip_word["start_sec"], 0.6, places=2)
 
     def test_anton_kinetic_subtitles_and_safe_margin(self) -> None:
         from story_pipeline.kinetic_subtitle_engine import compile_kinetic_subtitles

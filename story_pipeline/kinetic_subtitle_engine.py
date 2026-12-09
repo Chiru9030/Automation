@@ -7,7 +7,7 @@ Compiles broadcast-grade Submagic / Alex Hormozi style subtitles with dynamic st
 - Dynamic scale bounce pop (115% - 118%)
 - Strictly anchored in the safe lower-third zone (MarginV=420) above all YouTube Shorts UI overlays.
 """
-from story_pipeline.structured_log import log_print
+from story_pipeline.structured_log import log_print, log_recoverable_error
 
 from pathlib import Path
 
@@ -62,6 +62,84 @@ def get_typography_preset(episode_num: int = 1, preset_id: str | None = None) ->
                 return p
     idx = episode_num % len(TYPOGRAPHY_PRESETS)
     return TYPOGRAPHY_PRESETS[idx]
+
+
+def _parse_ass_sec(ts: str) -> float:
+    parts = ts.strip().split(":")
+    return int(parts[0]) * 3600 + int(parts[1]) * 60 + float(parts[2])
+
+
+def enforce_non_overlapping_timings(
+    entries: list[tuple[float, float, str]],
+    min_gap_sec: float = 0.02,
+    max_end_sec: float | None = None,
+) -> list[tuple[float, float, str]]:
+    """
+    Guarantees strictly non-overlapping sequential subtitle cues at ASS centisecond resolution:
+    prev_end = min(prev_end, next_start - min_gap_sec).
+    """
+    if not entries:
+        return []
+    gap_cs = max(1, int(round(min_gap_sec * 100)))
+    max_cs = int(round(max_end_sec * 100)) if (max_end_sec is not None and max_end_sec > 0) else None
+    ordered = sorted(entries, key=lambda item: (item[0], item[1]))
+    cleaned: list[tuple[int, int, str]] = []
+    for raw_st, raw_en, txt in ordered:
+        st_cs = max(0, int(round(raw_st * 100)))
+        en_cs = max(st_cs + 2, int(round(raw_en * 100)))
+        if max_cs is not None:
+            en_cs = min(en_cs, max_cs)
+            if st_cs >= max_cs:
+                continue
+        if cleaned:
+            p_st, p_en, p_txt = cleaned[-1]
+            if st_cs <= p_st:
+                st_cs = p_st + gap_cs + 2
+                en_cs = max(st_cs + 2, en_cs)
+                if max_cs is not None and st_cs >= max_cs:
+                    continue
+            clamped_p_en = min(p_en, st_cs - gap_cs)
+            if clamped_p_en <= p_st:
+                if p_st + gap_cs + 1 <= en_cs:
+                    st_cs = max(st_cs, p_st + 2 + gap_cs)
+                    en_cs = max(st_cs + 2, en_cs)
+                    cleaned[-1] = (p_st, st_cs - gap_cs, p_txt)
+                else:
+                    cleaned.pop()
+            else:
+                cleaned[-1] = (p_st, clamped_p_en, p_txt)
+        cleaned.append((st_cs, en_cs, txt))
+    return [(st_cs / 100.0, en_cs / 100.0, txt) for st_cs, en_cs, txt in cleaned if en_cs > st_cs]
+
+
+def enforce_non_overlapping_ass_file(ass_path: Path, min_gap_sec: float = 0.02) -> Path:
+    """Normalizes any existing .ass file's KineticSub dialogues so zero cues overlap."""
+    if not ass_path.exists():
+        return ass_path
+    lines = ass_path.read_text(encoding="utf-8", errors="replace").splitlines()
+    other_lines: list[str] = []
+    kinetic_raw: list[tuple[float, float, str]] = []
+    insert_idx: int | None = None
+    for ln in lines:
+        if ln.startswith("Dialogue:") and ",KineticSub," in ln:
+            cols = ln.split(",", 9)
+            if len(cols) == 10:
+                try:
+                    if insert_idx is None:
+                        insert_idx = len(other_lines)
+                    kinetic_raw.append((_parse_ass_sec(cols[1]), _parse_ass_sec(cols[2]), cols[9]))
+                    continue
+                except Exception as exc_ts:
+                    log_recoverable_error("kinetic_subtitle_engine.parse_ass_ts", exc_ts)
+        other_lines.append(ln)
+    if not kinetic_raw:
+        return ass_path
+    clean_cues = enforce_non_overlapping_timings(kinetic_raw, min_gap_sec=min_gap_sec)
+    formatted = [f"Dialogue: 2,{format_ass_time(st)},{format_ass_time(en)},KineticSub,,0,0,0,,{txt}" for st, en, txt in clean_cues]
+    at = len(other_lines) if insert_idx is None else insert_idx
+    merged = other_lines[:at] + formatted + other_lines[at:]
+    ass_path.write_text("\n".join(merged), encoding="utf-8")
+    return ass_path
 
 
 def format_ass_time(seconds: float) -> str:
@@ -220,6 +298,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 
     running_time = 0.0
     visual_preroll_sec = 0.035
+    kinetic_raw: list[tuple[float, float, str]] = []
 
     for beat in beats:
         beat_dur = beat.get("duration_in_frames", 348) / fps
@@ -249,15 +328,18 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 
                 entry_fx = r"{\fscx93\fscy93\t(0,55,\fscx100\fscy100)}" if i == 0 else ""
                 line_text = entry_fx + " ".join(parts)
-                events.append(f"Dialogue: 2,{format_ass_time(w_start)},{format_ass_time(w_end)},KineticSub,,0,0,0,,{line_text}")
+                kinetic_raw.append((w_start, w_end, line_text))
 
             last_w_end = max(0.0, running_time + (chunk_words[-1]["end_frame"] / fps) - visual_preroll_sec * 0.5)
             chunk_end = min(total_dur_sec, running_time + (chunk["end_frame"] / fps))
             if chunk_end > last_w_end + 0.04:
                 plain_text = " ".join(w["word"] for w in chunk_words)
-                events.append(f"Dialogue: 2,{format_ass_time(last_w_end)},{format_ass_time(chunk_end)},KineticSub,,0,0,0,,{plain_text}")
+                kinetic_raw.append((last_w_end, chunk_end, plain_text))
 
         running_time += beat_dur
+
+    for k_st, k_en, line_text in enforce_non_overlapping_timings(kinetic_raw, min_gap_sec=0.02, max_end_sec=total_dur_sec):
+        events.append(f"Dialogue: 2,{format_ass_time(k_st)},{format_ass_time(k_en)},KineticSub,,0,0,0,,{line_text}")
 
     # Interactive Riddle Options Card (Injected during the final 4-6 seconds)
     if not riddle_options and beats:
