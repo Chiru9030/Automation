@@ -1,0 +1,1 @@
+{"timestamp": "2026-12-09T04:01:59.660239+00:00", "episode": 74, "topic": "China's Spacecraft just grabbed a piece of Earth's secret second moon", "llm_score": 8.0, "verdict": "PASS", "gates": {"script": "PASS", "critic": "8.00", "video": "I2V=0,T2V=0,Parallax=5", "sync": "PASS"}, "video_stats": {"i2v": 0, "t2v": 0, "parallax": 5, "cached": 0}}
