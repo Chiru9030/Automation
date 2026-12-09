@@ -655,7 +655,12 @@ def _stream_remote_clip_slice(media_url: str, tmp_path: Path, slice_sec: float =
         if not raw_dl.exists() or raw_dl.stat().st_size < 40_000:
             return False
         src_dur = _probe_duration(raw_dl)
-        start_at = "2" if src_dur > slice_sec + 3.0 else "0"
+        if src_dur > slice_sec + 12.0:
+            start_at = str(min(10, int(src_dur * 0.2)))
+        elif src_dur > slice_sec + 6.0:
+            start_at = "4"
+        else:
+            start_at = "0"
         cmd = [
             "ffmpeg", "-y", "-ss", start_at, "-t", f"{max(5.0, min(slice_sec + 1.0, 11.0)):.2f}",
             "-i", str(raw_dl),
@@ -714,8 +719,13 @@ def _try_nasa_video(scene: dict, target_duration: float, output_path: Path) -> b
                 if str(a).lower().endswith(".mp4")
             ]
             mp4s = [u for u in mp4s if u not in _USED_BROLL_URLS]
-            # Prefer ~medium or ~small MP4 for fast CI streaming
-            preferred = next((u for u in mp4s if "~medium" in u or "~small" in u), mp4s[0] if mp4s else None)
+            # Prefer HD ~large or ~medium MP4 (avoid low-res ~small thumbnails when HD exists)
+            preferred = (
+                next((u for u in mp4s if "~large" in u), None)
+                or next((u for u in mp4s if "~medium" in u), None)
+                or next((u for u in mp4s if "~orig" in u), None)
+                or (mp4s[0] if mp4s else None)
+            )
             if not preferred:
                 continue
             tmp = output_path.with_suffix(".nasa.mp4")
