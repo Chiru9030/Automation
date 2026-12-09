@@ -203,19 +203,9 @@ def ensure_video_prompts_and_motion(script_data: dict) -> dict:
         "pulling gradually wider to reveal full environmental scale without distortion",
     ]
 
-    lens_tokens = ["10mm", "12mm", "14mm", "16mm", "24mm", "28mm", "35mm", "50mm", "85mm", "anamorphic", "ultra-wide", "macro", "telephoto"]
-    kinematics_tokens = [
-        "falling", "fall", "tumbling", "tumble", "plunging", "plunge", "surging", "surge",
-        "filtering", "filter", "swirling", "swirl", "fracturing", "fracture", "collapsing", "collapse",
-        "rippling", "ripple", "lunging", "lunge", "sweeping", "sweep", "moving", "move",
-        "pushing", "push", "running", "run", "descending", "descend", "accelerating", "accelerate",
-        "drifting", "drift", "shattering", "shatter", "spinning", "spin", "plummeting", "plummet",
-        "floating", "float", "racing", "race", "diving", "dive", "cutting", "cut", "vibrating", "vibrate", "hovering", "hover",
-        "turning", "turn", "stepping", "step", "walking", "walk", "reaching", "reach", "stumbling", "stumble",
-        "reacting", "react", "gesturing", "gesture", "holding", "hold", "pointing", "point",
-        "shaking", "shake", "leaning", "lean", "looking", "look", "gliding", "glide", "tilting", "tilt",
-        "pulling", "pull", "tracking", "track", "shimmering", "shimmer",
-    ]
+    from prompts.video_prompts import LENS_TOKENS, KINEMATICS_TOKENS
+    lens_tokens = LENS_TOKENS
+    kinematics_tokens = KINEMATICS_TOKENS
 
     for idx, sc in enumerate(scenes):
         sc_num = idx + 1

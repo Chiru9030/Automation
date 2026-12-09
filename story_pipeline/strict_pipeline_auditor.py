@@ -134,19 +134,10 @@ def audit_story_script(script_data: dict) -> bool:
             f"A unified environment and lighting anchor is strictly required!"
         )
 
-    # Verify Optics Lenses & Active Physical Kinematics in every beat
-    lens_tokens = ["10mm", "12mm", "14mm", "16mm", "24mm", "28mm", "35mm", "50mm", "85mm", "anamorphic", "ultra-wide", "macro", "telephoto"]
-    kinematics_tokens = [
-        "falling", "fall", "tumbling", "tumble", "plunging", "plunge", "surging", "surge",
-        "filtering", "filter", "swirling", "swirl", "fracturing", "fracture", "collapsing", "collapse",
-        "rippling", "ripple", "lunging", "lunge", "sweeping", "sweep", "moving", "move",
-        "pushing", "push", "running", "run", "descending", "descend", "accelerating", "accelerate",
-        "drifting", "drift", "shattering", "shatter", "spinning", "spin", "plummeting", "plummet",
-        "floating", "float", "racing", "race", "diving", "dive", "cutting", "cut", "vibrating", "vibrate", "hovering", "hover",
-        "turning", "turn", "stepping", "step", "walking", "walk", "reaching", "reach", "stumbling", "stumble",
-        "reacting", "react", "gesturing", "gesture", "holding", "hold", "pointing", "point",
-        "shaking", "shake", "leaning", "lean", "looking", "look"
-    ]
+    # Verify Optics Lenses & Active Physical Kinematics in every beat (canonical shared token lists)
+    from prompts.video_prompts import LENS_TOKENS, KINEMATICS_TOKENS
+    lens_tokens = LENS_TOKENS
+    kinematics_tokens = KINEMATICS_TOKENS
 
     for b in beats:
         b_num = b.get("scene_number") or b.get("beat_number", 1)
@@ -216,9 +207,16 @@ def audit_scientific_factuality(script_data: dict) -> bool:
         from story_pipeline.llm_router import route_json_completion
 
         topic = script_data.get("topic", "")
+        news_src = (script_data.get("news_inspiration") or "").strip()
         fact_prompt = (
-            f"Fact-check this science Shorts topic '{topic}'. Script excerpt: '{full_text[:450]}'. "
-            "Are the scientific principles plausible (even for hypothetical scenarios) without flat falsehoods? "
+            f"Fact-check this science Shorts script for topic '{topic}'.\n"
+            f"VERIFIED LIVE NEWS SOURCE (Today 2026 RSS): '{news_src}'\n"
+            f"Script excerpt: '{full_text[:550]}'.\n"
+            "Rules:\n"
+            "1. Treat events/dates in the VERIFIED LIVE NEWS SOURCE above as factual current 2026 news — NEVER reject "
+            "a live 2025/2026 mission or discovery solely because your pretraining cutoff is older!\n"
+            "2. Only mark plausible=false if the script violates fundamental physics/math OR fabricates fake numbers/claims "
+            "that contradict the headline.\n"
             'Output JSON ONLY: {"plausible": true/false, "reason": "short note"}'
         )
         f_res, f_prov = route_json_completion(

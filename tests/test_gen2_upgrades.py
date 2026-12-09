@@ -175,10 +175,15 @@ class Gen2UpgradeTests(unittest.TestCase):
 
     def test_documentary_prompts_preserve_subject_without_freeze_slop(self) -> None:
         from story_pipeline.viral_script_engine import ensure_video_prompts_and_motion
+        from story_pipeline.strict_pipeline_auditor import audit_story_script
         script = {
             "topic": "Claude found a new dwarf planet candidate in telescope data",
+            "top_hook_banner": "AN AI FOUND A DWARF PLANET",
             "scenes": [
-                {"narration": f"Fact number {i} about telescope imagery in outer orbit.", "video_prompt": "Observatory dome open toward deep night stars"}
+                {
+                    "narration": f"Astronomers scanned telescope frame {i} over outer solar orbits with surprising precision?",
+                    "video_prompt": "50mm macro lens tilting slowly across gray basalt crater fragments rotating gently in deep starlight",
+                }
                 for i in range(1, 6)
             ],
         }
@@ -187,7 +192,8 @@ class Gen2UpgradeTests(unittest.TestCase):
             vp_low = sc["video_prompt"].lower()
             self.assertNotIn("clutching throat", vp_low)
             self.assertNotIn("frozen oxygen", vp_low)
-            self.assertIn("observatory dome", vp_low)
+            self.assertIn("basalt crater", vp_low)
+        self.assertTrue(audit_story_script(out))
 
     def test_i2v_prompt_prefers_grounded_vision_motion(self) -> None:
         from story_pipeline.text_to_video_engine import _build_video_prompt

@@ -31,6 +31,26 @@ VIDEO_NEGATIVE_PROMPT = (
     "ghosting, typography, poster, abrupt cut, flash, strobing, duplicate frames, low quality"
 )
 
+LENS_TOKENS = (
+    "10mm", "12mm", "14mm", "16mm", "24mm", "28mm", "35mm", "50mm", "85mm",
+    "anamorphic", "ultra-wide", "macro", "telephoto", "wide-angle", "wide angle",
+)
+
+KINEMATICS_TOKENS = (
+    "falling", "fall", "tumbling", "tumble", "plunging", "plunge", "surging", "surge",
+    "filtering", "filter", "swirling", "swirl", "fracturing", "fracture", "collapsing", "collapse",
+    "rippling", "ripple", "lunging", "lunge", "sweeping", "sweep", "moving", "move",
+    "pushing", "push", "running", "run", "descending", "descend", "accelerating", "accelerate",
+    "drifting", "drift", "shattering", "shatter", "spinning", "spin", "plummeting", "plummet",
+    "floating", "float", "racing", "race", "diving", "dive", "cutting", "cut", "vibrating", "vibrate",
+    "hovering", "hover", "turning", "turn", "stepping", "step", "walking", "walk", "reaching", "reach",
+    "stumbling", "stumble", "reacting", "react", "gesturing", "gesture", "holding", "hold",
+    "pointing", "point", "shaking", "shake", "leaning", "lean", "looking", "look",
+    "gliding", "glide", "tilting", "tilt", "pulling", "pull", "tracking", "track",
+    "shimmering", "shimmer", "rotating", "rotate", "orbiting", "orbit", "zooming", "zoom",
+    "panning", "pan", "rising", "rise", "crashing", "crash", "flowing", "flow",
+)
+
 # ─── DURATION TARGETS BY SCENE NUMBER ────────────────────────────────────────
 # Target video clip duration in seconds for each scene position
 SCENE_DURATION_TARGETS = {
