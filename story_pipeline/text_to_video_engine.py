@@ -1156,7 +1156,7 @@ def _synthesize_depth_3d_parallax(scene: dict, img_path: Path, output_path: Path
             "ffmpeg", "-y",
             "-f", "rawvideo", "-pix_fmt", "rgb24",
             "-s", f"{work_w}x{work_h}", "-r", str(fps), "-i", "pipe:0",
-            "-vf", "scale=1080:1920:flags=lanczos,eq=saturation=1.12:contrast=1.05,vignette=PI/5,format=yuv420p",
+            "-vf", "scale=1080:1920:flags=lanczos,format=yuv420p",
             "-c:v", "libx264", "-preset", "ultrafast", "-crf", "21",
             "-an", str(output_path),
         ]
@@ -1190,8 +1190,12 @@ def _synthesize_depth_3d_parallax(scene: dict, img_path: Path, output_path: Path
                     pan_x = 0.020 * torch.sin(torch.pi * ps) * depth_factor
                     pan_y = -0.010 * torch.sin(torch.pi * ps) * depth_factor
 
-                gx = xs / zoom + pan_x
-                gy = ys / zoom + pan_y
+                # Subtle organic handheld sinusoidal drift (eliminates robotic linear pan)
+                t_sec = ps * float(duration)
+                drift_x = 0.0045 * torch.sin(2.0 * torch.pi * 0.72 * t_sec + float(beat))
+                drift_y = 0.0035 * torch.cos(2.0 * torch.pi * 1.13 * t_sec + float(beat) * 0.7)
+                gx = xs / zoom + pan_x + drift_x
+                gy = ys / zoom + pan_y + drift_y
                 grid = torch.stack([gx, gy], dim=-1)
                 warped = F.grid_sample(
                     src_t.expand(b, -1, -1, -1),
@@ -1304,10 +1308,12 @@ def generate_scene_video(
 
     is_t2v = video_mode == "t2v" or img_path is None or not img_path.exists()
     prompt = _build_video_prompt(scene, is_t2v=is_t2v)
-    log_print(f"\n🎬 [VideoEngine] Scene {beat} ({'T2V' if is_t2v else 'I2V'}) — exact target {target_duration:.2f}s")
+    # Hook-first allocation: reserve free HF ZeroGPU AI video strictly for Scene 1 opening hook
+    use_cloud_ai = bool(prefer_ai_video and (beat == 1 or scene.get("force_cloud_ai")))
+    log_print(f"\n🎬 [VideoEngine] Scene {beat} ({'T2V' if is_t2v else 'I2V'}, hook_ai={use_cloud_ai}) — exact target {target_duration:.2f}s")
     log_print(f"   Prompt: {prompt[:95]}...")
 
-    if prefer_ai_video:
+    if use_cloud_ai:
         src_img = None if is_t2v else img_path
         if _try_google_veo(prompt, src_img, target_duration, output_path):
             _SCENE_ENGINE_TAGS[beat] = "Google Veo"
@@ -1411,7 +1417,7 @@ def generate_all_scene_videos(
             scene=scene_ctx,
             output_path=out_path,
             img_path=img_path,
-            prefer_ai_video=prefer_ai_video,
+            prefer_ai_video=(prefer_ai_video and idx == 0),
             video_mode=video_mode,
             extra_handle_sec=extra_handle,
         )

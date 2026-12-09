@@ -7,12 +7,30 @@ from story_pipeline.structured_log import log_print, log_recoverable_error
 
 import asyncio
 import difflib
+import os
 import re
+import ssl
 import subprocess
+import urllib.request
+import wave
 from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 PUBLIC_AUDIO_DIR = BASE_DIR / "video-app" / "public" / "audio"
+
+_KOKORO_MODEL_URL = "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/kokoro-v1.0.int8.onnx"
+_KOKORO_VOICES_URL = "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/voices-v1.0.bin"
+_KOKORO_ENGINE = None
+_KOKORO_ACTIVE = True
+_EDGE_TO_KOKORO_VOICE = {
+    "en-US-AndrewNeural": ("am_michael", "en-us"),
+    "en-US-ChristopherNeural": ("am_fenrir", "en-us"),
+    "en-US-BrianNeural": ("am_adam", "en-us"),
+    "en-US-SteffanNeural": ("am_onyx", "en-us"),
+    "en-US-EricNeural": ("am_eric", "en-us"),
+    "en-GB-ThomasNeural": ("bm_george", "en-gb"),
+    "en-GB-RyanNeural": ("bm_daniel", "en-gb"),
+}
 
 _ONES = [
     "zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine",
@@ -305,13 +323,194 @@ async def _collect_tts_stream(edge_tts_mod, text: str, voice: str, rate: str, pi
     return audio_bytes, raw_words
 
 
-async def synthesize_beat_audios(beats: list[dict], episode_num: int = 1) -> list[dict]:
-    """Generates voiceover for each beat with exact neural word timestamps."""
-    import edge_tts
+def _get_kokoro_engine():
+    """Lazy-loads Kokoro-82M INT8 ONNX into ~/.cache/kokoro (CPU-only, automatic edge-tts fallback on failure)."""
+    global _KOKORO_ENGINE, _KOKORO_ACTIVE
+    if not _KOKORO_ACTIVE:
+        return None
+    if _KOKORO_ENGINE is not None:
+        return _KOKORO_ENGINE
+    try:
+        from kokoro_onnx import Kokoro
+    except ImportError as exc:
+        log_recoverable_error("neural_audio_engine.kokoro_import", exc)
+        _KOKORO_ACTIVE = False
+        return None
 
+    try:
+        import certifi
+        ctx = ssl.create_default_context(cafile=certifi.where())
+    except ImportError:
+        ctx = ssl.create_default_context()
+
+    cache_dir = Path(os.getenv("KOKORO_CACHE_DIR", str(Path.home() / ".cache" / "kokoro")))
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    model_path = cache_dir / "kokoro-v1.0.int8.onnx"
+    voices_path = cache_dir / "voices-v1.0.bin"
+
+    try:
+        for url, dst in ((_KOKORO_MODEL_URL, model_path), (_KOKORO_VOICES_URL, voices_path)):
+            if dst.exists() and dst.stat().st_size > 1_000_000:
+                continue
+            log_print(f"📥 [Kokoro-82M ONNX] Caching {dst.name} into {cache_dir}...")
+            tmp_dst = dst.with_suffix(dst.suffix + ".part")
+            req = urllib.request.Request(url, headers={"User-Agent": "AutomationShortsPipeline/2.5"})
+            with urllib.request.urlopen(req, timeout=180, context=ctx) as resp, open(tmp_dst, "wb") as out_f:
+                while True:
+                    chunk = resp.read(1024 * 256)
+                    if not chunk:
+                        break
+                    out_f.write(chunk)
+            tmp_dst.replace(dst)
+        _KOKORO_ENGINE = Kokoro(str(model_path), str(voices_path))
+        return _KOKORO_ENGINE
+    except Exception as exc:
+        log_recoverable_error("neural_audio_engine.kokoro_init", exc)
+        _KOKORO_ACTIVE = False
+        return None
+
+
+def _align_kokoro_words_to_audio(
+    audio_np,
+    sample_rate: int,
+    spoken_text: str,
+    phoneme_timings: list,
+    tokenizer,
+    fps: int = 30,
+) -> list[dict]:
+    """
+    Produces word-level boundaries for Kokoro-82M synthesis using model phoneme timings
+    when available, or RMS silence-valley segmentation + phoneme length weights otherwise.
+    """
+    words = spoken_text.split()
+    if not words:
+        return []
+    total_dur = max(0.3, len(audio_np) / max(1, sample_rate))
+
+    if phoneme_timings:
+        non_empty = [t for t in phoneme_timings if str(getattr(t, "phoneme", "")).strip()]
+        if non_empty:
+            weights = [max(2.0, float(len(re.sub(r"[^A-Za-z0-9]", "", w)))) for w in words]
+            tot_w = sum(weights) or 1.0
+            span_start = float(non_empty[0].start)
+            span_end = max(span_start + 0.2, float(non_empty[-1].end))
+            active = span_end - span_start
+            cur = span_start
+            out = []
+            for w, wt in zip(words, weights):
+                wd = active * (wt / tot_w)
+                out.append({
+                    "word": w,
+                    "start_sec": cur,
+                    "end_sec": cur + wd,
+                    "start_frame": max(0, int(round(cur * fps))),
+                    "end_frame": max(1, int(round((cur + wd) * fps))),
+                })
+                cur += wd
+            return out
+
+    try:
+        import numpy as np
+        arr = np.abs(np.asarray(audio_np, dtype=np.float32))
+        hop = max(1, int(0.02 * sample_rate))
+        n_win = max(1, len(arr) // hop)
+        trimmed = arr[: n_win * hop].reshape(n_win, hop).max(axis=1)
+        thresh = max(0.012, float(np.max(trimmed)) * 0.04)
+        active_idx = np.where(trimmed >= thresh)[0]
+        lead_s = float(active_idx[0] * 0.02) if len(active_idx) else 0.02
+        trail_s = float(min(total_dur, (active_idx[-1] + 1) * 0.02)) if len(active_idx) else total_dur - 0.02
+    except ImportError:
+        hop = max(1, int(0.02 * sample_rate))
+        n_win = max(1, len(audio_np) // hop)
+        peaks = [max((abs(float(x)) for x in audio_np[k * hop : (k + 1) * hop]), default=0.0) for k in range(n_win)]
+        thresh = max(0.012, (max(peaks) if peaks else 0.0) * 0.04)
+        active = [idx for idx, val in enumerate(peaks) if val >= thresh]
+        lead_s = float(active[0] * 0.02) if active else 0.02
+        trail_s = float(min(total_dur, (active[-1] + 1) * 0.02)) if active else total_dur - 0.02
+    active_dur = max(0.25, trail_s - lead_s)
+
+    weights: list[float] = []
+    for w in words:
+        clean_w = re.sub(r"[^A-Za-z0-9'-]", "", w)
+        try:
+            ph = tokenizer.phonemize(clean_w or w, "en-us") if tokenizer else w
+            base_w = max(2.0, float(len(ph.strip())))
+        except Exception as exc_p:
+            log_recoverable_error("neural_audio_engine.kokoro_phonemize", exc_p)
+            base_w = max(2.0, float(len(clean_w or w)))
+        pause_bonus = 2.6 if w.endswith((".", "!", "?")) else (1.5 if w.endswith((",", ";", ":")) else 0.0)
+        weights.append(base_w + pause_bonus)
+
+    tot_w = sum(weights) or 1.0
+    cur = lead_s
+    out: list[dict] = []
+    for w, wt in zip(words, weights):
+        wd = active_dur * (wt / tot_w)
+        out.append({
+            "word": w,
+            "start_sec": cur,
+            "end_sec": cur + wd,
+            "start_frame": max(0, int(round(cur * fps))),
+            "end_frame": max(1, int(round((cur + wd) * fps))),
+        })
+        cur += wd
+    return out
+
+
+def _synthesize_kokoro_beat(
+    spoken_text: str,
+    edge_voice: str,
+    rate_str: str,
+    out_wav_path: Path,
+    fps: int = 30,
+) -> tuple[bool, str, list[dict]]:
+    """Synthesizes a single beat via local CPU Kokoro-82M INT8 ONNX -> WAV + aligned word timings."""
+    kokoro = _get_kokoro_engine()
+    if kokoro is None:
+        return False, edge_voice, []
+
+    k_voice, k_lang = _EDGE_TO_KOKORO_VOICE.get(edge_voice, ("am_michael", "en-us"))
+    if k_voice not in kokoro.voices:
+        k_voice = next((v for v in ("am_michael", "am_fenrir", "am_adam", "af_heart") if v in kokoro.voices), k_voice)
+
+    try:
+        rate_delta = int(str(rate_str).replace("%", "").replace("+", ""))
+    except Exception:
+        rate_delta = 0
+    speed = max(0.85, min(1.18, 1.03 + (rate_delta / 100.0)))
+
+    try:
+        import numpy as np
+        audio_np, sr, tim = kokoro.create_timed(
+            spoken_text,
+            voice=k_voice,
+            speed=speed,
+            lang=k_lang,
+            trim=True,
+            sentence_pause=0.18,
+            clause_pause=0.08,
+        )
+        pcm = (np.clip(np.asarray(audio_np, dtype=np.float32), -1.0, 1.0) * 32767.0).astype("<i2")
+        stereo = np.column_stack((pcm, pcm)).tobytes()
+        out_wav_path.parent.mkdir(parents=True, exist_ok=True)
+        with wave.open(str(out_wav_path), "wb") as wf:
+            wf.setnchannels(2)
+            wf.setsampwidth(2)
+            wf.setframerate(int(sr))
+            wf.writeframes(stereo)
+        raw_words = _align_kokoro_words_to_audio(audio_np, int(sr), spoken_text, tim, kokoro.tokenizer, fps=fps)
+        return True, k_voice, raw_words
+    except Exception as exc:
+        log_recoverable_error("neural_audio_engine.kokoro_synth", exc)
+        return False, edge_voice, []
+
+
+async def synthesize_beat_audios(beats: list[dict], episode_num: int = 1) -> list[dict]:
+    """Generates voiceover for each beat (Kokoro-82M ONNX primary with automatic Edge-TTS fallback)."""
     PUBLIC_AUDIO_DIR.mkdir(parents=True, exist_ok=True)
     fps = 30
     total_frames = 0
+    tts_engine_label = "Kokoro-82M"
     tts_backup = False
     tts_retries = 0
     voice_used = VOICE_SUITES[episode_num % len(VOICE_SUITES)]["anchor"]["voice"]
@@ -332,9 +531,7 @@ async def synthesize_beat_audios(beats: list[dict], episode_num: int = 1) -> lis
 
         audio_filename = f"beat_{b_num}.mp3"
         audio_path = PUBLIC_AUDIO_DIR / audio_filename
-
-        audio_bytes = bytearray()
-        raw_words = []
+        temp_raw = audio_path.with_suffix(".raw.wav")
 
         # Preserve natural dramatic cadence without multi-second stalls & normalize chip/model numbers
         clean_narration = re.sub(r'\.{2,}', ', ', narration)
@@ -342,32 +539,43 @@ async def synthesize_beat_audios(beats: list[dict], episode_num: int = 1) -> lis
         clean_narration = re.sub(r'\s+', ' ', clean_narration).strip()
         spoken_narration, token_map = normalize_text_for_tts(clean_narration, chip_tokens=episode_chip_tokens)
 
-        try:
-            audio_bytes, raw_words = await _collect_tts_stream(
-                edge_tts, spoken_narration, cfg["voice"], cfg["rate"], cfg["pitch"], fps=fps
-            )
+        kokoro_ok, kokoro_voice, raw_words = _synthesize_kokoro_beat(
+            spoken_narration, cfg["voice"], cfg["rate"], temp_raw, fps=fps
+        )
+        if kokoro_ok:
             if i == 0:
-                voice_used = cfg["voice"]
-        except Exception as e_tts:
-            tts_retries += 1
+                voice_used = kokoro_voice
+                tts_engine_label = "Kokoro-82M"
+        else:
             tts_backup = True
-            voice_used = "en-US-ChristopherNeural"
+            tts_retries += 1
+            tts_engine_label = "Edge-TTS"
+            if temp_raw.exists():
+                temp_raw.unlink(missing_ok=True)
+            temp_raw = audio_path.with_suffix(".raw.mp3")
+            import edge_tts
             try:
-                from story_pipeline.telegram_notifier import RUN_TRACKER
-                RUN_TRACKER.record_model_failure(cfg["voice"], str(e_tts))
-            except Exception as _exc:
-                log_recoverable_error("neural_audio_engine.tracker", _exc)
-            log_print(f"⚠️ TTS notice on {cfg['voice']} ({e_tts}), retrying with default neural voice...")
-            audio_bytes, raw_words = await _collect_tts_stream(
-                edge_tts, spoken_narration, "en-US-ChristopherNeural", cfg["rate"], "+0Hz", fps=fps
-            )
-
-        audio_path.write_bytes(audio_bytes)
+                audio_bytes, raw_words = await _collect_tts_stream(
+                    edge_tts, spoken_narration, cfg["voice"], cfg["rate"], cfg["pitch"], fps=fps
+                )
+                if i == 0:
+                    voice_used = cfg["voice"]
+            except Exception as e_tts:
+                tts_retries += 1
+                voice_used = "en-US-ChristopherNeural"
+                try:
+                    from story_pipeline.telegram_notifier import RUN_TRACKER
+                    RUN_TRACKER.record_model_failure(cfg["voice"], str(e_tts))
+                except Exception as _exc:
+                    log_recoverable_error("neural_audio_engine.tracker", _exc)
+                log_print(f"⚠️ TTS notice on {cfg['voice']} ({e_tts}), retrying with default neural voice...")
+                audio_bytes, raw_words = await _collect_tts_stream(
+                    edge_tts, spoken_narration, "en-US-ChristopherNeural", cfg["rate"], "+0Hz", fps=fps
+                )
+            temp_raw.write_bytes(audio_bytes)
 
         # Clean broadcast voice mastering (de-boxed, de-essed, zero double-EQ stacking) at 48kHz 320k
-        temp_raw = audio_path.with_suffix(".raw.mp3")
         try:
-            audio_path.rename(temp_raw)
             master_chain = (
                 "aresample=48000,"
                 "areverse,silenceremove=start_periods=1:start_duration=0.06:start_threshold=-55dB,areverse,"
@@ -390,7 +598,8 @@ async def synthesize_beat_audios(beats: list[dict], episode_num: int = 1) -> lis
         except Exception as exc_m:
             log_recoverable_error("neural_audio_engine.mastering", exc_m)
             if temp_raw.exists() and not audio_path.exists():
-                temp_raw.rename(audio_path)
+                subprocess.run(["ffmpeg", "-y", "-i", str(temp_raw), "-ar", "48000", "-ac", "2", "-b:a", "320k", str(audio_path)], check=False, capture_output=True)
+                temp_raw.unlink(missing_ok=True)
 
         dur_sec = get_audio_duration(audio_path)
 
@@ -421,7 +630,7 @@ async def synthesize_beat_audios(beats: list[dict], episode_num: int = 1) -> lis
         beat["words"] = raw_words
 
         total_frames += dur_frames
-        log_print(f"🎙️ [Stage 4/5: Audio Engine] Beat #{b_num} [{speaker_name}]: {dur_sec:.2f}s ({dur_frames}f, {len(raw_words)} words) -> {audio_filename}")
+        log_print(f"🎙️ [Stage 4/5: Audio Engine ({tts_engine_label})] Beat #{b_num} [{voice_used if kokoro_ok else speaker_name}]: {dur_sec:.2f}s ({dur_frames}f, {len(raw_words)} words) -> {audio_filename}")
 
     # High-retention natural timeline: No artificial padding to 58s!
     # Max hard ceiling is 58.0s (1740 frames). Optimal viral window is 28-40s.
@@ -440,8 +649,9 @@ async def synthesize_beat_audios(beats: list[dict], episode_num: int = 1) -> lis
     try:
         from story_pipeline.telegram_notifier import RUN_TRACKER
         short_v = voice_used.replace("en-US-", "").replace("en-GB-", "")
-        RUN_TRACKER.record_stage_model("Voice", f"Edge-TTS {short_v}", is_backup=tts_backup, retries=tts_retries)
-        RUN_TRACKER.voice = f"Edge-TTS {short_v}"
+        voice_tag = f"{tts_engine_label} ({short_v})"
+        RUN_TRACKER.record_stage_model("Voice", voice_tag, is_backup=tts_backup, retries=tts_retries)
+        RUN_TRACKER.voice = voice_tag
     except Exception as _exc:
         log_recoverable_error("neural_audio_engine.stage_tracker", _exc)
 

@@ -366,6 +366,172 @@ class Gen2UpgradeTests(unittest.TestCase):
         chip_word = next(w for w in aligned if w["word"] == "8087")
         self.assertAlmostEqual(chip_word["end_sec"] - chip_word["start_sec"], 0.6, places=2)
 
+    def test_cloudflare_flux_primary_and_cohesive_style(self) -> None:
+        import base64
+        import io
+        from unittest.mock import patch
+        from PIL import Image
+        from prompts.script_prompts import COHESIVE_FILM_SUFFIX
+        from story_pipeline import hd_image_engine
+
+        enriched = hd_image_engine.enrich_prompt("A spacecraft drifting past Saturn's rings")
+        self.assertIn("ARRI Alexa", enriched)
+        self.assertIn(COHESIVE_FILM_SUFFIX, enriched)
+
+        buf = io.BytesIO()
+        Image.new("RGB", (1024, 1024), color=(30, 80, 130)).save(buf, format="JPEG")
+        fake_b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+
+        class _FakeResp:
+            status = 200
+            headers = {"Content-Type": "application/json"}
+            def __enter__(self):
+                return self
+            def __exit__(self, *a):
+                return False
+            def read(self):
+                return json.dumps({"result": {"image": fake_b64}, "success": True}).encode("utf-8")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out = pathlib.Path(tmp) / "cf_flux.jpg"
+            hd_image_engine._CF_FLUX_ACTIVE = True
+            with patch.dict("os.environ", {"CF_ACCOUNT_ID": "acc123", "CF_API_TOKEN": "tok456"}), \
+                 patch("urllib.request.urlopen", return_value=_FakeResp()), \
+                 patch.object(hd_image_engine, "generate_unsplash_hd") as mock_un, \
+                 patch.object(hd_image_engine, "generate_openverse_hd") as mock_ov:
+                res = hd_image_engine.generate_hd_image("Saturn ring dust waves", out, beat_num=1, search_query="saturn rings")
+                self.assertEqual(res, out)
+                self.assertTrue(out.exists())
+                with Image.open(out) as im:
+                    self.assertEqual(im.size, (1080, 1920))
+                mock_un.assert_not_called()
+                mock_ov.assert_not_called()
+
+    def test_hook_first_video_reserves_ai_for_scene_1_only(self) -> None:
+        from unittest.mock import patch
+        from story_pipeline import text_to_video_engine as t2v
+
+        seen_calls: list[tuple[int, bool]] = []
+
+        def _fake_gen(scene, output_path, img_path=None, prefer_ai_video=True, video_mode="i2v", extra_handle_sec=0.0):
+            bn = scene.get("beat_number", scene.get("scene_number", 1))
+            seen_calls.append((bn, bool(prefer_ai_video)))
+            return output_path, ("i2v" if prefer_ai_video else "parallax")
+
+        script = {
+            "topic": "Inside Jupiter's Diamond Rain",
+            "scenes": [{"beat_number": i, "search_query": "jupiter storm clouds"} for i in range(1, 6)],
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.object(t2v, "generate_scene_video", side_effect=_fake_gen):
+                _vmap, stats = t2v.generate_all_scene_videos(script, {}, pathlib.Path(tmp), prefer_ai_video=True)
+        self.assertEqual(seen_calls, [(1, True), (2, False), (3, False), (4, False), (5, False)])
+        self.assertEqual(stats["i2v"], 1)
+        self.assertEqual(stats["parallax"], 4)
+
+    def test_cinema_grade_micro_cuts_and_mobile_safe_zones(self) -> None:
+        from story_pipeline.fast_video_engine import build_cinema_video_filter_graph, CINEMA_GRADE_FILTER
+        from story_pipeline.kinetic_subtitle_engine import compile_kinetic_subtitles, verify_mobile_safe_zones
+
+        scenes = [
+            {"duration_in_frames": 210, "words": [{"word": "Fast.", "start_frame": 0, "end_frame": 84}, {"word": "Next", "start_frame": 85, "end_frame": 150}]},
+            {"duration_in_frames": 180, "words": [{"word": "Hold", "start_frame": 0, "end_frame": 40}]},
+            {"duration_in_frames": 105, "words": []},
+        ]
+        fg, micro_cuts = build_cinema_video_filter_graph(scenes, crossfade_sec=0.5)
+        self.assertIn("crop=1000:1778:40:71", fg)
+        self.assertIn(CINEMA_GRADE_FILTER, fg)
+        self.assertIn("xfade=transition=fade:duration=0.5", fg)
+        self.assertEqual(len(micro_cuts), 2)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ass_p = pathlib.Path(tmp) / "sub.ass"
+            compile_kinetic_subtitles(
+                [{"duration_in_frames": 90, "words": [{"word": "SAFE", "start_frame": 0, "end_frame": 25}, {"word": "ZONE", "start_frame": 26, "end_frame": 55}]}],
+                ass_p,
+                episode_num=80,
+                top_hook_banner="MOBILE SAFE ZONE CHECK",
+            )
+            ok, issues = verify_mobile_safe_zones(ass_p)
+            self.assertTrue(ok, f"Safe zone failed: {issues}")
+
+    def test_youtube_analytics_parser_and_telegram_retention_line(self) -> None:
+        from unittest.mock import patch
+        from story_pipeline import self_trainer as st
+        from story_pipeline.telegram_notifier import PipelineRunTracker
+
+        with tempfile.TemporaryDirectory() as tmp:
+            orig_rules = st.LEARNED_RULES_FILE
+            orig_cal = st.CALIBRATION_FILE
+            st.LEARNED_RULES_FILE = pathlib.Path(tmp) / "rules.json"
+            st.CALIBRATION_FILE = pathlib.Path(tmp) / "cal.json"
+            try:
+                rows = [
+                    ["vid_low", 400, 48.0, 14.0, 12],
+                    ["vid_top", 12500, 89.0, 29.0, 620],
+                    ["vid_mid", 3200, 79.0, 25.0, 140],
+                ]
+                meta = {
+                    "vid_low": {"topic": "Slow intro history recap", "category": "History"},
+                    "vid_top": {"topic": "Why Jupiter spins in 10 hours", "category": "Space Paradox"},
+                    "vid_mid": {"topic": "Inside Intel 8087 math ROM", "category": "Tech"},
+                }
+                summary = st.analyze_youtube_analytics_rows(rows, metadata_by_id=meta)
+                self.assertAlmostEqual(summary["avg_retention_pct"], 72.0, places=1)
+                self.assertEqual(summary["best_video_id"], "vid_top")
+
+                rules_block = st.get_analytics_rules_block(limit=3)
+                self.assertIn("Why Jupiter spins in 10 hours", rules_block)
+                self.assertIn("Avoid low-retention", rules_block)
+
+                tracker = PipelineRunTracker()
+                tracker.set_topic("Testing retention scorecard", 120)
+                tracker.set_metrics(32.0, 12.0, "https://youtube.com/shorts/retTest1")
+                report = tracker.build_report()
+                self.assertIn("Last 48h Avg Retention: 72%", report)
+
+                # Verify graceful skip when token lacks analytics scope
+                tok_file = pathlib.Path(tmp) / "tok.json"
+                tok_file.write_text("{}", encoding="utf-8")
+                with patch.dict("sys.modules", {}), \
+                     patch("story_pipeline.self_trainer.sync_youtube_analytics_feedback", wraps=st.sync_youtube_analytics_feedback):
+                    self.assertIsNone(st.sync_youtube_analytics_feedback(token_path=pathlib.Path(tmp) / "missing.json"))
+            finally:
+                st.LEARNED_RULES_FILE = orig_rules
+                st.CALIBRATION_FILE = orig_cal
+
+    def test_cc0_sfx_stems_under_150kb_and_version_v250(self) -> None:
+        from story_pipeline import neural_audio_engine as nae
+        from story_pipeline import sfx_generator
+
+        root = pathlib.Path(__file__).resolve().parent.parent
+        for stem_name in ("impact_boom.wav", "whoosh.wav", "riser.wav"):
+            p = sfx_generator.CC0_STEMS_DIR / stem_name
+            self.assertTrue(p.exists(), f"Missing CC0 SFX stem: {p}")
+            self.assertLess(p.stat().st_size, 153_600, f"Stem {stem_name} exceeds 150 KB")
+
+        # Verify waveform alignment helper works identically with mock audio even without numpy timings
+        fake_tim = []
+        class _FakeTok:
+            def phonemize(self, w, lang="en-us"):
+                return w + "aa"
+        words = nae._align_kokoro_words_to_audio(
+            [0.0] * 480 + [0.4] * 24000 + [0.0] * 480,
+            24000,
+            "Tiny Intel microchip changed computing.",
+            fake_tim,
+            _FakeTok(),
+        )
+        self.assertEqual(len(words), 5)
+        self.assertGreater(words[-1]["end_sec"], words[0]["start_sec"])
+
+        wf_txt = (root / ".github" / "workflows" / "story_pipeline.yml").read_text(encoding="utf-8")
+        self.assertIn("cron: '0 15 * * *'", wf_txt)
+        self.assertIn("~/.cache/kokoro", wf_txt)
+        self.assertIn("CF_API_TOKEN", wf_txt)
+        runner_txt = (root / "story_runner.py").read_text(encoding="utf-8")
+        self.assertIn('PIPELINE_VERSION = "v2.5.0"', runner_txt)
+
     def test_anton_kinetic_subtitles_and_safe_margin(self) -> None:
         from story_pipeline.kinetic_subtitle_engine import compile_kinetic_subtitles
         with tempfile.TemporaryDirectory() as tmp:

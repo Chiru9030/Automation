@@ -305,10 +305,21 @@ class PipelineRunTracker:
 
         mix_txt = f" | {html.escape(_clip_text(self.video_mix, 24))}" if self.video_mix else ""
         retry_txt = f" | 🔁 {total_retries} retries" if total_retries else ""
+        retention_line = ""
+        try:
+            from story_pipeline.self_trainer import load_learned_rules
+            ana = (load_learned_rules() or {}).get("analytics_summary") or {}
+            avg_ret = float(ana.get("avg_retention_pct") or 0.0)
+            if avg_ret > 0 and int(ana.get("video_count") or 0) > 0:
+                retention_line = f"\n📈 Last 48h Avg Retention: {avg_ret:.0f}%"
+        except Exception as _exc_ret:
+            from story_pipeline.structured_log import log_recoverable_error
+            log_recoverable_error("telegram_notifier.retention_summary", _exc_ret)
+
         report = (
             f"🎮 <b>EP #{self.episode_num} • {status_badge}</b> | {rank_badge}\n"
             f"🔥 {esc_topic}\n"
-            f"{rpg_line}\n\n"
+            f"{rpg_line}{retention_line}\n\n"
             f"{link_block}\n\n"
             f"🕹 <b>ARENA</b> ({self.duration:.1f}s | {self.size_mb:.1f}MB{mix_txt}{retry_txt})\n"
             f"{models_block}\n\n"

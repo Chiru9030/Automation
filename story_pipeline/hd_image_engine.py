@@ -66,6 +66,7 @@ _SD_TURBO_LOCK = threading.Lock()
 _USED_UNSPLASH_IDS: set[str] = set()
 _USED_NASA_IDS: set[str] = set()
 _USED_OPENVERSE_IDS: set[str] = set()
+_CF_FLUX_ACTIVE = True
 _OPENVERSE_ACTIVE = True
 _IMAGE_META_LOCK = threading.Lock()
 _IMAGE_META: dict[str, tuple[str, str]] = {}
@@ -185,12 +186,13 @@ def sanitize_for_ai_filter(prompt: str) -> str:
 
 
 def enrich_prompt(base_prompt: str, style_hint: str = "") -> str:
-    """Enriches image prompt with style-aware tokens (2D vector cartoon, 3D Pixar, or hyper-realistic)."""
+    """Enriches image prompt with unified 35mm ARRI Alexa film signature (or 2D cartoon when explicitly requested)."""
+    from prompts.script_prompts import COHESIVE_FILM_SUFFIX
+
     sanitized = sanitize_for_ai_filter(base_prompt)
     combined = f"{base_prompt} {style_hint}".lower()
 
     if any(k in combined for k in ["2d", "flat vector", "cartoon", "illustration", "chibi", "paheli", "riddle", "fable", "storybook", "comic"]):
-        # Strip out conflicting photorealistic / 3D tokens
         conflicting_tokens = [
             "photorealistic cinematic style", "photorealistic", "cinematic photo", "cinematic photograph",
             "realistic", "photo", "35mm prime lens", "50mm cinema lens", "85mm portrait lens",
@@ -204,7 +206,6 @@ def enrich_prompt(base_prompt: str, style_hint: str = "") -> str:
         clean_p = sanitized
         for tok in conflicting_tokens:
             clean_p = clean_p.replace(tok, "").replace(tok.title(), "").replace(tok.upper(), "")
-        # Clean extra commas and whitespace
         clean_p = ", ".join(part.strip() for part in clean_p.split(",") if part.strip())
 
         return (
@@ -213,20 +214,75 @@ def enrich_prompt(base_prompt: str, style_hint: str = "") -> str:
             f"bright flat lighting, crisp sharp lines, zero 3D render, zero photorealism, "
             f"no realistic skin textures, 9:16 vertical composition, masterpiece"
         )
-    elif any(k in combined for k in ["dark sci-fi", "hyper-realistic", "space", "cosmic", "black hole", "antarctica", "submarine"]):
-        modifiers = (
-            "hyper-realistic cinematic photograph, shot on ARRI Alexa 65, anamorphic lens, "
-            "volumetric atmospheric lighting, Unreal Engine 5 render, ray tracing, 8k resolution, "
-            "photorealistic textures, award-winning cinematography, vertical 9:16 frame"
+    if COHESIVE_FILM_SUFFIX.lower() in sanitized.lower():
+        return f"{sanitized}, vertical 9:16 frame"
+    return f"{sanitized}, {COHESIVE_FILM_SUFFIX}, vertical 9:16 frame"
+
+
+def generate_cloudflare_flux_hd(
+    prompt: str,
+    output_path: Path,
+    seed: int = 1,
+    beat_num: int = 1,
+    style_hint: str = "",
+) -> bool:
+    """
+    Primary AI image generator via Cloudflare Workers AI (@cf/black-forest-labs/flux-1-schnell).
+    Uses optional CF_ACCOUNT_ID + CF_API_TOKEN free daily Workers AI quota (~10,000 Neurons/day).
+    """
+    global _CF_FLUX_ACTIVE
+    account_id = (os.getenv("CF_ACCOUNT_ID") or "").strip().strip("'").strip('"')
+    api_token = (os.getenv("CF_API_TOKEN") or "").strip().strip("'").strip('"')
+    if not _CF_FLUX_ACTIVE or not account_id or not api_token:
+        return False
+
+    try:
+        from io import BytesIO
+        enriched = enrich_prompt(prompt, style_hint=style_hint)
+        endpoint = f"https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/run/@cf/black-forest-labs/flux-1-schnell"
+        payload = json.dumps({"prompt": enriched[:480], "steps": 4}).encode("utf-8")
+        req = urllib.request.Request(
+            endpoint,
+            data=payload,
+            headers={
+                "Authorization": f"Bearer {api_token}",
+                "Content-Type": "application/json",
+                "User-Agent": "AutonomousShortsPipeline/2.5",
+            },
         )
-        return f"{sanitized}, {modifiers}"
-    else:
-        modifiers = (
-            "3D Pixar animated film style, Disney character design, Unreal Engine 5 render, "
-            "8k resolution, volumetric dramatic lighting, subsurface scattering, "
-            "ray tracing reflections, shallow depth of field, masterpiece"
-        )
-        return f"{sanitized}, {modifiers}"
+        with urllib.request.urlopen(req, timeout=35, context=_SSL_CONTEXT) as resp:
+            ctype = str(resp.headers.get("Content-Type", "")).lower()
+            raw = resp.read()
+        if "application/json" in ctype or raw.lstrip().startswith(b"{"):
+            data = json.loads(raw.decode("utf-8"))
+            b64_img = ((data.get("result") or {}).get("image") or "").strip()
+            if not b64_img:
+                return False
+            img_bytes = base64.b64decode(b64_img)
+        else:
+            img_bytes = raw
+
+        if not img_bytes or len(img_bytes) < 5_000 or Image is None:
+            return False
+
+        with Image.open(BytesIO(img_bytes)) as im:
+            im_std = standardize_to_1080x1920(im.convert("RGB"))
+            im_std.save(output_path, "JPEG", quality=95)
+        if output_path.exists() and output_path.stat().st_size > 25_000:
+            _record_image_meta(output_path, "cloudflare_flux", prompt[:120])
+            log_print(f"[IMAGE-ENGINE] [CF Workers AI FLUX.1-schnell] Cohesive 1080x1920 still ready -> {output_path.name}")
+            try:
+                from story_pipeline.telegram_notifier import RUN_TRACKER
+                RUN_TRACKER.record_stage_model("Visuals", "CF FLUX.1-schnell", is_backup=False)
+            except Exception as _exc:
+                log_recoverable_error("story_pipeline/hd_image_engine.py:cf_flux_tracker", _exc)
+            return True
+    except Exception as exc:
+        err_l = str(exc).lower()
+        if any(c in err_l for c in ("401", "403", "429", "quota")):
+            _CF_FLUX_ACTIVE = False
+        log_recoverable_error("hd_image_engine.cf_flux", exc)
+    return False
 
 
 def standardize_to_1080x1920(im: Image.Image) -> Image.Image:
@@ -938,28 +994,33 @@ def generate_hd_image(
     )
     has_unsplash = bool((os.getenv("UNSPLASH_ACCESS_KEY") or "").strip())
 
-    # 2. Space/astronomy topics: real NASA imagery costs zero ZeroGPU quota and has zero poster clutter
+    # 2. Primary free-tier AI generator: Cloudflare Workers AI FLUX.1-schnell (cohesive 35mm film stills)
+    if not alt_mode:
+        if generate_cloudflare_flux_hd(prompt, output_path, seed=seed, beat_num=beat_num, style_hint=style_hint):
+            return output_path
+
+    # 3. Space/astronomy fallback: public NASA imagery when Cloudflare AI is absent or rate-limited
     if (not is_unreal_fantasy) and (not alt_mode):
         if generate_nasa_hd(prompt, output_path, beat_num=beat_num, narration=narration, search_query=search_query):
             return output_path
 
-    # 3. For real-world documentaries, Unsplash -> Zero-key Openverse CC0 photography preserves ZeroGPU quota for I2V video
+    # 4. Stock/ZeroGPU/CPU fallbacks: Unsplash -> Openverse CC0 -> HF Spaces -> SD-Turbo
     prefer_stock = (not is_unreal_fantasy) and (not alt_mode)
     if prefer_stock:
         if has_unsplash and generate_unsplash_hd(prompt, output_path, beat_num=beat_num, narration=narration, search_query=search_query):
             return output_path
         if generate_openverse_hd(prompt, output_path, beat_num=beat_num, narration=narration, search_query=search_query):
             return output_path
-        if generate_flux_hf_space(prompt, output_path, seed=seed):
+        if generate_flux_hf_space(enriched, output_path, seed=seed):
             return output_path
-        if generate_sd_turbo_local(prompt, output_path, seed=seed, narration=narration, search_query=search_query):
+        if generate_sd_turbo_local(enriched, output_path, seed=seed, narration=narration, search_query=search_query):
             return output_path
     else:
-        if generate_flux_hf_space(prompt, output_path, seed=seed):
+        if generate_flux_hf_space(enriched, output_path, seed=seed):
             return output_path
         if generate_openverse_hd(prompt, output_path, beat_num=beat_num, narration=narration, search_query=search_query):
             return output_path
-        if generate_sd_turbo_local(prompt, output_path, seed=seed, narration=narration, search_query=search_query):
+        if generate_sd_turbo_local(enriched, output_path, seed=seed, narration=narration, search_query=search_query):
             return output_path
         if has_unsplash and generate_unsplash_hd(prompt, output_path, beat_num=beat_num, narration=narration, search_query=search_query):
             return output_path

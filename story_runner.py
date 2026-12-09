@@ -61,7 +61,13 @@ from story_pipeline.quota_planner import (
     record_render_stats,
     record_youtube_upload,
 )
-from story_pipeline.self_trainer import learn_from_rejection, load_learned_rules, record_episode_outcome
+from story_pipeline.self_trainer import (
+    attach_youtube_video_id,
+    learn_from_rejection,
+    load_learned_rules,
+    record_episode_outcome,
+    sync_youtube_analytics_feedback,
+)
 from story_pipeline.strict_auditor_v2 import (
     AuditFailure as AuditFailureV2,
     gate1_script_structure,
@@ -164,7 +170,7 @@ def render_with_remotion(cmd: list, cwd: str, out_file: Path) -> bool:
     return False
 
 
-PIPELINE_VERSION = "v2.4.1"
+PIPELINE_VERSION = "v2.5.0"
 
 def process_next_story(custom_topic: str | None = None, publish: bool = True) -> dict:
     RUN_TRACKER.reset()
@@ -172,6 +178,7 @@ def process_next_story(custom_topic: str | None = None, publish: bool = True) ->
     log_print(f" 🚀 Autonomous Viral Story Video Pipeline ({PIPELINE_VERSION}) Initiated")
     log_print("==================================================================")
     auto_heal_pipeline_state()
+    sync_youtube_analytics_feedback()
     print_daily_monthly_budget_banner()
 
     current_stage = "Stage 1: Trending News Viral Topic Generator"
@@ -220,6 +227,9 @@ def process_next_story(custom_topic: str | None = None, publish: bool = True) ->
                     if not (yt_res.startswith("[QUOTA_EXCEEDED]") or yt_res.startswith("[AUTH_EXPIRED]") or yt_res.startswith("[UPLOAD_FAILED]")):
                         log_print(f"🎉 [Backlog Queue Engine] Successfully published queued Episode #{queued_ep}!")
                         record_youtube_upload(used_thumbnail=thumb_p.exists(), used_comment=allow_comment)
+                        vid_m = re.search(r"Video ID:\s*([a-zA-Z0-9_-]+)", yt_res)
+                        if vid_m:
+                            attach_youtube_video_id(queued_ep, vid_m.group(1), topic=item.get("title", ""))
                         dequeue_backlog_episode(queued_ep)
                         history = load_history()
                         proc_list = history.get("processed_chapters", [])
@@ -769,6 +779,9 @@ def process_next_story(custom_topic: str | None = None, publish: bool = True) ->
                 }
 
             record_youtube_upload(used_thumbnail=Path(thumb_path).exists(), used_comment=allow_comment)
+            vid_m = re.search(r"Video ID:\s*([a-zA-Z0-9_-]+)", yt_res)
+            if vid_m:
+                attach_youtube_video_id(ep_num, vid_m.group(1), topic=chapter_title, category=genre, hook_headline=hook_hl)
             ig_res = upload_to_instagram(str(out_mp4), ig_caption)
             log_print(f"Instagram: {ig_res}")
         else:

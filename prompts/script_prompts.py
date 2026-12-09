@@ -10,6 +10,11 @@ Every Scene 1 line opens an irresistible curiosity gap within 2 seconds; every m
 NEVER use stale cliches ("What if you accidentally...", "Have you ever wondered...", "Imagine if...") or vague AI filler ("digital footprint", "invisible line", "rare commodity", "unseen war", "everything we knew").
 Output STRICT JSON only — zero markdown, zero prose outside the JSON."""
 
+COHESIVE_FILM_SUFFIX = (
+    "cinematic still, shot on 35mm ARRI Alexa, dramatic volumetric lighting, "
+    "shallow depth of field, moody film color grade, hyper-realistic, no text"
+)
+
 CINEMATIC_SCRIPT_USER = """
 TOPIC: {topic}
 REAL-WORLD NEWS CONTEXT: {news_context}
@@ -41,11 +46,12 @@ EPISODE: #{ep_num}
 • For EVERY scene:
   - search_query: 2-4 concrete real-world photography nouns for stock/NASA lookup (never abstract words like "AI" or camera words — e.g. "server room glowing racks", "astronomical observatory telescope stars", "microscope petri dish bacteria").
   - video_prompt: 35-55 word prompt putting the CORE CONCRETE VISUAL SUBJECT & NATURAL PHYSICAL MOTION FIRST (match documentaries naturally; do NOT force fake people into astronomy/hardware shots), plus lens token at the end.
-  - visual_prompt: concise 20-30 word subject-first visual description.
+  - visual_prompt: concise 20-30 word subject-first visual description ending with unified film aesthetic (`cinematic still, shot on 35mm ARRI Alexa, dramatic volumetric lighting, shallow depth of field, moody film color grade, hyper-realistic, no text`).
   - camera_motion: one of [smooth-zoom-in, smooth-lateral-pan-right, vertical-tilt-reveal,
     dramatic-pulse, climax-pull-back, loop-convergence-zoom].
   - sfx: one of [impact_boom, whoosh, pop, riser, heartbeat, silence].
   - duration_seconds: float 6.0–9.5.
+{analytics_rules}
 
 Output JSON only:
 {{

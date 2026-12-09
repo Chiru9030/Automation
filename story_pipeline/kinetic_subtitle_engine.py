@@ -112,6 +112,41 @@ def enforce_non_overlapping_timings(
     return [(st_cs / 100.0, en_cs / 100.0, txt) for st_cs, en_cs, txt in cleaned if en_cs > st_cs]
 
 
+def verify_mobile_safe_zones(ass_path: Path) -> tuple[bool, list[str]]:
+    """
+    Verifies 1080x1920 YouTube Shorts UI safe-zone margins inside an .ass file:
+    - TopHookBanner stays below top 12% (MarginV >= 231) and left of right 15% button rail (MarginR >= 162).
+    - KineticSub stays above bottom 24% (MarginV >= 461) and left of right 15% rail (MarginR >= 162).
+    """
+    if not ass_path.exists():
+        return False, ["Missing ASS subtitle file"]
+    issues: list[str] = []
+    for ln in ass_path.read_text(encoding="utf-8", errors="replace").splitlines():
+        if not ln.startswith("Style:"):
+            continue
+        parts = ln.split(",")
+        if len(parts) <= 21:
+            continue
+        sname = parts[0].split(":", 1)[-1].strip()
+        try:
+            mr = int(parts[20].strip())
+            mv = int(parts[21].strip())
+        except Exception as exc_sz:
+            log_recoverable_error("kinetic_subtitle_engine.safe_zone_parse", exc_sz)
+            continue
+        if sname == "TopHookBanner":
+            if mv < 231:
+                issues.append(f"TopHookBanner MarginV={mv} intrudes into top 12% (<231px)")
+            if mr < 162:
+                issues.append(f"TopHookBanner MarginR={mr} intrudes into right 15% rail (<162px)")
+        elif sname == "KineticSub":
+            if mv < 461:
+                issues.append(f"KineticSub MarginV={mv} intrudes into bottom 24% (<461px)")
+            if mr < 162:
+                issues.append(f"KineticSub MarginR={mr} intrudes into right 15% rail (<162px)")
+    return (len(issues) == 0), issues
+
+
 def enforce_non_overlapping_ass_file(ass_path: Path, min_gap_sec: float = 0.02) -> Path:
     """Normalizes any existing .ass file's KineticSub dialogues so zero cues overlap."""
     if not ass_path.exists():
@@ -265,9 +300,9 @@ def compile_kinetic_subtitles(
     if not top_hook_banner and beats:
         top_hook_banner = beats[0].get("top_hook_banner") or beats[0].get("banner") or ""
 
-    # Clean borderless gold-accent headline badge (replaces clunky opaque black BorderStyle=3 slab)
-    banner_style = "Style: TopHookBanner,Anton,56,&H0000E5FF,&H00FFFFFF,&H55080A12,&H77000000,0,0,0,0,100,100,2,0,3,14,2,8,55,55,88,1\n"
-    riddle_style = "Style: RiddleCard,Anton,46,&H00FFFFFF,&H00FFFFFF,&H00000000,&HCC101018,0,0,0,0,100,100,2,0,1,6,3,5,30,30,0,1\n"
+    # Safe-zone locked header (MarginV=242 > 12% top = 230px; MarginR=175 > 15% right rail = 162px)
+    banner_style = "Style: TopHookBanner,Anton,56,&H0000E5FF,&H00FFFFFF,&H55080A12,&H77000000,0,0,0,0,100,100,2,0,3,14,2,8,80,175,242,1\n"
+    riddle_style = "Style: RiddleCard,Anton,46,&H00FFFFFF,&H00FFFFFF,&H00000000,&HCC101018,0,0,0,0,100,100,2,0,1,6,3,5,65,175,0,1\n"
 
     upcoming_col = preset.get("upcoming", "&H00B8C2D4&")
     header = f"""[Script Info]
@@ -281,7 +316,7 @@ PlayResY: 1920
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-{banner_style}{riddle_style}Style: KineticSub,{preset['font']},{preset['size']},{preset['primary']},{preset['secondary']},&H00000000&,&H96000000,0,0,0,0,100,100,3,0,1,{preset['outline']},{preset['shadow']},2,60,60,485,1
+{banner_style}{riddle_style}Style: KineticSub,{preset['font']},{preset['size']},{preset['primary']},{preset['secondary']},&H00000000&,&H96000000,0,0,0,0,100,100,3,0,1,{preset['outline']},{preset['shadow']},2,65,175,485,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text

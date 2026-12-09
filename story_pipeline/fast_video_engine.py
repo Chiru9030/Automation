@@ -21,6 +21,70 @@ VIDEO_APP_DIR = BASE_DIR / "video-app"
 PUBLIC_DIR = VIDEO_APP_DIR / "public"
 OUTPUT_DIR = VIDEO_APP_DIR / "out"
 
+CINEMA_GRADE_FILTER = "eq=contrast=1.08:saturation=1.12,noise=alls=6:allf=t+u,vignette=PI/5"
+
+
+def _compute_micro_cut_time(scene: dict, scene_dur_sec: float) -> float | None:
+    """
+    For any scene longer than 4.5s, returns a 2.5–3.5s punch-in cut timestamp (preferring a
+    natural sentence boundary near midpoint) so no static move holds for 6–7s straight.
+    """
+    if scene_dur_sec <= 4.5:
+        return None
+    hi_bound = min(3.6, scene_dur_sec - 1.1)
+    lo_bound = 2.4
+    for w in (scene.get("words") or []):
+        w_txt = str(w.get("word") or "").strip()
+        if w_txt.endswith((".", "!", "?")):
+            end_s = float(w.get("end_frame", 0) or 0) / 30.0
+            if lo_bound <= end_s <= hi_bound:
+                return round(end_s, 3)
+    mid = scene_dur_sec * 0.50
+    return round(max(2.5, min(3.5, mid)), 3)
+
+
+def build_cinema_video_filter_graph(
+    scenes: list[dict],
+    crossfade_sec: float = 0.5,
+) -> tuple[str, list[float]]:
+    """
+    Builds unified FFmpeg filter_complex graph across all scene clips:
+    - Normalizes SAR/PTS/FPS/pix_fmt for seam-free xfade transitions
+    - Injects clean mid-scene 1.0x -> 1.08x punch-in micro-cuts on scenes > 4.5s
+    - Applies uniform cinema grade + organic film grain + soft vignette onto [outv]
+    """
+    n_clips = len(scenes)
+    parts: list[str] = []
+    micro_cuts: list[float] = []
+    running_timeline = 0.0
+
+    for i, sc in enumerate(scenes):
+        sc_dur = sc.get("duration_in_frames", 360) / 30.0
+        punch_t = _compute_micro_cut_time(sc, sc_dur)
+        if punch_t is not None:
+            parts.append(
+                f"[{i}:v]setsar=1,setpts=PTS-STARTPTS,fps=30,format=yuv420p,split=2[p1_{i}][p2_{i}];"
+                f"[p1_{i}]trim=start=0:end={punch_t:.3f},setpts=PTS-STARTPTS[h1_{i}];"
+                f"[p2_{i}]trim=start={punch_t:.3f},setpts=PTS-STARTPTS,crop=1000:1778:40:71,scale=1080:1920:flags=lanczos,setsar=1[h2_{i}];"
+                f"[h1_{i}][h2_{i}]concat=n=2:v=1:a=0,fps=30,format=yuv420p[nv{i}]"
+            )
+            micro_cuts.append(round(running_timeline + punch_t, 3))
+        else:
+            parts.append(f"[{i}:v]setsar=1,setpts=PTS-STARTPTS,fps=30,format=yuv420p[nv{i}]")
+        running_timeline += sc_dur
+
+    last_v = "[nv0]"
+    running_offset = 0.0
+    for i in range(1, n_clips):
+        running_offset += scenes[i - 1].get("duration_in_frames", 360) / 30.0
+        next_v = f"[vx_{i}]"
+        parts.append(f"{last_v}[nv{i}]xfade=transition=fade:duration={crossfade_sec}:offset={running_offset:.3f}{next_v}")
+        last_v = next_v
+
+    # Zero fade-in from black (instant Frame-1 bright hook) + unified film look on [outv]
+    parts.append(f"{last_v}{CINEMA_GRADE_FILTER},format=yuv420p[outv]")
+    return ";".join(parts), micro_cuts
+
 
 def format_ass_time(seconds: float) -> str:
     """Formats seconds to ASS subtitle timestamp: H:MM:SS.cs"""
@@ -157,59 +221,41 @@ def render_fast_story_video(script_data: dict, out_mp4: Path) -> Path:
             log_print(f"  🎬 Scene {i+1}/{len(scenes)} clip ready ({orig_frames/30:.1f}s + {extra_frames/30:.1f}s handle)")
         clip_paths.append(clip_p)
 
-    # Step 2: Smooth Crossfade Cuts via FFmpeg xfade (dissolve between scenes)
+    # Step 2: Micro-Cuts, Cinema Grade & Smooth Crossfade Cuts via FFmpeg xfade
     visuals_only = temp_dir / "visuals_combined.mp4"
     concat_list = temp_dir / "concat_list.txt"
-    if len(clip_paths) > 1:
-        inputs = []
-        for p in clip_paths:
-            inputs.extend(["-i", str(p)])
+    inputs = []
+    for p in clip_paths:
+        inputs.extend(["-i", str(p)])
 
-        filter_parts = []
-        if len(clip_paths) > 1:
-            filter_parts.extend(
-                f"[{i}:v]setsar=1,setpts=PTS-STARTPTS,fps=30,format=yuv420p[nv{i}]"
-                for i in range(len(clip_paths))
-            )
-            last_v = "[nv0]"
-        else:
-            last_v = "[0:v]"
-        running_offset = 0.0
-        for i in range(1, len(clip_paths)):
-            running_offset += scenes[i - 1].get("duration_in_frames", 360) / 30.0
-            next_v = f"[v{i}]" if i < len(clip_paths) - 1 else "[outv]"
-            filter_parts.append(f"{last_v}[nv{i}]xfade=transition=fade:duration={T_TRANS}:offset={running_offset:.3f}{next_v}")
-            last_v = f"[v{i}]"
-
-        cmd_xfade = [
+    filter_graph, micro_cut_timestamps = build_cinema_video_filter_graph(scenes[: len(clip_paths)], crossfade_sec=T_TRANS)
+    cmd_xfade = [
+        "ffmpeg", "-y",
+        *inputs,
+        "-filter_complex", filter_graph,
+        "-map", "[outv]",
+        "-c:v", "libx264",
+        "-preset", "ultrafast",
+        "-crf", "20",
+        "-pix_fmt", "yuv420p",
+        str(visuals_only),
+    ]
+    try:
+        log_print(f"  🌊 [Lightning Video Engine] Stitching {len(clip_paths)} scenes with {len(micro_cut_timestamps)} micro-cuts & cinema grade...")
+        subprocess.run(cmd_xfade, check=True, capture_output=True)
+    except Exception as e_xfade:
+        log_print(f"⚠️ xfade/cinema notice ({e_xfade}), falling back to graded concat...")
+        concat_list = temp_dir / "concat_list.txt"
+        concat_list.write_text("\n".join(f"file '{p.resolve()}'" for p in clip_paths))
+        cmd_concat = [
             "ffmpeg", "-y",
-            *inputs,
-            "-filter_complex", ";".join(filter_parts),
-            "-map", "[outv]",
-            "-c:v", "libx264",
-            "-preset", "ultrafast",
-            "-crf", "20",
-            "-pix_fmt", "yuv420p",
+            "-f", "concat", "-safe", "0",
+            "-i", str(concat_list),
+            "-vf", CINEMA_GRADE_FILTER,
+            "-c:v", "libx264", "-preset", "ultrafast", "-crf", "20", "-pix_fmt", "yuv420p",
             str(visuals_only),
         ]
-        try:
-            log_print(f"  🌊 [Lightning Video Engine] Applying smooth cinematic crossfade transitions across {len(clip_paths)} scenes...")
-            subprocess.run(cmd_xfade, check=True, capture_output=True)
-        except Exception as e_xfade:
-            log_print(f"⚠️ xfade notice ({e_xfade}), falling back to direct concat...")
-            concat_list = temp_dir / "concat_list.txt"
-            concat_list.write_text("\n".join(f"file '{p.resolve()}'" for p in clip_paths))
-            cmd_concat = [
-                "ffmpeg", "-y",
-                "-f", "concat", "-safe", "0",
-                "-i", str(concat_list),
-                "-c", "copy",
-                str(visuals_only),
-            ]
-            subprocess.run(cmd_concat, check=True, capture_output=True)
-    else:
-        import shutil
-        shutil.copy2(clip_paths[0], visuals_only)
+        subprocess.run(cmd_concat, check=True, capture_output=True)
 
     # Step 3: Preserve pre-compiled ASS Subtitles (with HUD/Progress) or compile fresh if missing
     ass_path = temp_dir / "subtitles.ass"
@@ -316,6 +362,19 @@ def render_fast_story_video(script_data: dict, out_mp4: Path) -> Path:
                 filter_inputs.append(f"[{audio_stream_idx}:a]adelay={offset_ms}|{offset_ms},{pan_filter},volume={vol}{label}")
             else:
                 filter_inputs.append(f"[{audio_stream_idx}:a]adelay={offset_ms}|{offset_ms},volume={vol}{label}")
+            sfx_labels.append(label)
+            audio_stream_idx += 1
+
+    # Layer 3b: Subtle Micro-Cut Whooshes on Mid-Scene Punch-Ins
+    if whoosh_file.exists():
+        for m_idx, m_sec in enumerate(micro_cut_timestamps):
+            if m_sec <= 0.6:
+                continue
+            m_ms = int(m_sec * 1000)
+            audio_inputs.extend(["-i", str(whoosh_file)])
+            label = f"[micro_whoosh_{audio_stream_idx}]"
+            pan_m = "pan=stereo|c0=0.80*c0+0.20*c1|c1=0.25*c0+0.75*c1" if m_idx % 2 == 0 else "pan=stereo|c0=0.25*c0+0.75*c1|c1=0.80*c0+0.20*c1"
+            filter_inputs.append(f"[{audio_stream_idx}:a]adelay={m_ms}|{m_ms},{pan_m},volume=0.34{label}")
             sfx_labels.append(label)
             audio_stream_idx += 1
 

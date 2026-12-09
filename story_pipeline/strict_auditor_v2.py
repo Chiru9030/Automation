@@ -504,7 +504,12 @@ def gate6_subtitles(subtitles_path: Path, expected_duration: float = 0.0, min_ev
                 except Exception as exc:
                     log_recoverable_error("strict_auditor_v2.gate6_style", exc)
 
-    log_print(f"  ✅ [Gate6-Subtitles] PASS — {len(events)} events, tail {max_end:.2f}s, banner verified.")
+    from story_pipeline.kinetic_subtitle_engine import verify_mobile_safe_zones
+    safe_ok, safe_issues = verify_mobile_safe_zones(subtitles_path)
+    if not safe_ok:
+        raise AuditFailure("Gate6-Subtitles", " | ".join(safe_issues[:3]))
+
+    log_print(f"  ✅ [Gate6-Subtitles] PASS — {len(events)} events, tail {max_end:.2f}s, banner & mobile safe zones verified.")
     return True
 
 

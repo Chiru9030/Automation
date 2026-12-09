@@ -48,7 +48,7 @@ def generate_viral_script(
     """
     from prompts.script_prompts import CINEMATIC_SCRIPT_SYSTEM, CINEMATIC_SCRIPT_USER
     from story_pipeline.llm_router import route_json_completion
-    from story_pipeline.self_trainer import get_prompt_training_context, load_calibration
+    from story_pipeline.self_trainer import get_analytics_rules_block, get_prompt_training_context, load_calibration
 
     topic = topic_data["topic"]
     hook_premise = topic_data.get("hook_premise", "")
@@ -63,6 +63,7 @@ def generate_viral_script(
     max_w = min(145, max(125, int(cal.get("max_script_words", 120)) + 15))
 
     learned_block = get_prompt_training_context()
+    analytics_rules = get_analytics_rules_block(limit=3)
     feedback_block = (
         f"\n\n═══ AUDITOR REJECTION FEEDBACK — FIX THESE IMMEDIATELY ═══\n{critique_feedback}\n"
         if critique_feedback
@@ -78,6 +79,7 @@ def generate_viral_script(
             category=category,
             style=style,
             ep_num=ep_num,
+            analytics_rules=analytics_rules,
         )
         + (
             "\n\n═══ STRICT FACTUAL & HOOK CONTRACT ═══\n"

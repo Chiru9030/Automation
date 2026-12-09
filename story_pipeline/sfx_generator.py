@@ -8,6 +8,7 @@ from story_pipeline.structured_log import log_print, log_recoverable_error
 
 import math
 import random
+import shutil
 import struct
 import wave
 from pathlib import Path
@@ -15,6 +16,17 @@ from pathlib import Path
 SAMPLE_RATE = 44100
 PUBLIC_SFX_DIR = Path(__file__).resolve().parent.parent / "video-app" / "public" / "sfx"
 PUBLIC_AUDIO_DIR = Path(__file__).resolve().parent.parent / "video-app" / "public" / "audio"
+CC0_STEMS_DIR = Path(__file__).resolve().parent / "sfx_stems"
+
+
+def _load_cc0_stem(name: str, output_path: Path) -> bool:
+    src = CC0_STEMS_DIR / name
+    if src.exists() and src.stat().st_size > 1_000:
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src, output_path)
+        log_print(f"🔊 Loaded CC0 studio stem (<150 KB): {output_path.name} ({src.stat().st_size // 1024} KB)")
+        return True
+    return False
 
 
 def clamp(val, min_val=-1.0, max_val=1.0):
@@ -32,10 +44,9 @@ def write_wav(path: Path, frames: bytearray):
 
 
 def generate_whoosh(output_path: Path, duration: float = 0.48):
-    """
-    Generates a studio-grade stereo air whip-whoosh using swept 2-pole resonant bandpass
-    pink-noise filtering + warm sub air thump (replaces harsh sine sweeps).
-    """
+    """Loads curated CC0 whoosh stem (<150 KB) with safe procedural fallback if stem absent."""
+    if _load_cc0_stem("whoosh.wav", output_path):
+        return
     num_samples = int(SAMPLE_RATE * duration)
     frames = bytearray()
     random.seed(101)
@@ -77,7 +88,9 @@ def generate_whoosh(output_path: Path, duration: float = 0.48):
 
 
 def generate_impact_boom(output_path: Path, duration: float = 1.15):
-    """Generates a warm tanh-saturated trailer sub-drop impact with crisp transient snap."""
+    """Loads curated CC0 sub-bass boom stem (<150 KB) with safe procedural fallback if stem absent."""
+    if _load_cc0_stem("impact_boom.wav", output_path):
+        return
     num_samples = int(SAMPLE_RATE * duration)
     frames = bytearray()
     random.seed(202)
@@ -100,7 +113,9 @@ def generate_impact_boom(output_path: Path, duration: float = 1.15):
 
 
 def generate_cinematic_riser(output_path: Path, duration: float = 2.0):
-    """Generates a D-minor harmonic tension swell + filtered air sweep cutting right onto a climax transition."""
+    """Loads curated CC0 cinematic tension riser stem (<150 KB) with procedural fallback."""
+    if _load_cc0_stem("riser.wav", output_path):
+        return
     num_samples = int(SAMPLE_RATE * duration)
     frames = bytearray()
     random.seed(303)
