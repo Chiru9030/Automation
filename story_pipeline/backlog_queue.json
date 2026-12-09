@@ -1,35 +1,3 @@
 {
-  "queue": [
-    {
-      "episode_num": 74,
-      "chapter_id": "dynamic::NASA's IMAP spacecraft just discovered new physical structures at the edge of our solar system where the solar wind slams into interstellar space.::Ep74",
-      "title": "Inside: NASA's IMAP spacecraft just discovered new physical structures at the (Ep 74) #shorts",
-      "description": "NASA's IMAP spacecraft just discovered new physical structures at the edge of our solar system where the solar wind slams into interstellar space.\n\nEpisode 74 \u2022 Dynamic Viral Curiosity Universe\n\n\u23f1\ufe0f CHAPTERS:\n0:00 Opening Hook\n0:05 Beneath the Surface\n0:13 The Turning Point\n0:19 High-Stakes Impact\n0:27 Climax & Loop\n\nNASA's IMAP just mapped a hidden border nine billion miles from Earth, where our solar system ends. Supersonic solar wind slams into interstellar gas, forming a jagged plasma wall that constantly reshapes itself. IMAP found these borders are not smooth bubbles but dynamic walls, shifting as interstellar pressure changes. This invisible shield deflects deadly cosmic radiation, protecting every planet and astronaut inside our solar system. Nine billion miles out, this hidden border keeps our entire solar system safe from the interstellar dark.\n\n\ud83d\udd04 Loop Secret: Watch closely as the loop connects!\n\n#shorts #viral #reels #science #nasa #space\n\nSubscribe for new mind-bending episodes every day!",
-      "tags": [
-        "viral",
-        "reels",
-        "shorts",
-        "science",
-        "nasa",
-        "space",
-        "space exploration",
-        "astrophysics",
-        "black hole paradox",
-        "cosmic mysteries",
-        "james webb",
-        "astronomy facts",
-        "facts",
-        "whatif",
-        "animation",
-        "story"
-      ],
-      "pinned_comment": "NASA's IMAP spacecraft just revealed new structures at the edge of our solar system where the solar wind slams into interstellar space.",
-      "video_path": "/home/runner/work/Automation/Automation/video-app/out/story_episode_74.mp4",
-      "thumbnail_path": "/home/runner/work/Automation/Automation/video-app/out/thumbnail_episode_74_C.jpg",
-      "duration": 32.866667,
-      "size_mb": 16.14,
-      "enqueued_at": "2026-12-09T10:26:10.947331+00:00",
-      "status": "PENDING_QUOTA_RESET"
-    }
-  ]
+  "queue": []
 }
