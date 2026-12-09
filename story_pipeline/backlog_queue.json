@@ -1,3 +1,35 @@
 {
-  "queue": []
+  "queue": [
+    {
+      "episode_num": 74,
+      "chapter_id": "dynamic::The invisible sound waves superheating the solar wind::Ep74",
+      "title": "Inside: The invisible sound waves superheating the solar wind (Ep 74) #shorts",
+      "description": "The invisible sound waves superheating the solar wind\n\nEpisode 74 \u2022 Dynamic Viral Curiosity Universe\n\n\u23f1\ufe0f CHAPTERS:\n0:00 Opening Hook\n0:05 Beneath the Surface\n0:14 The Turning Point\n0:22 High-Stakes Impact\n0:29 Climax & Loop\n\nThe Sun roars at millions of degrees, yet its wind starts cold. What heats it first? Deep beneath the surface, ultra-dense acoustic waves smash into magnetic lines, blasting plasma into space at millions of miles per hour. Scientists finally detected these sound waves acting as the Sun's primary thermodynamic pump, giving the solar wind its first burst of heat. This hidden engine shapes space weather, threatening satellites and power grids across Earth with invisible solar force. The Sun's roar starts cold, but its acoustic engine heats the wind before it ever reaches us.\n\n\ud83d\udd04 Loop Secret: Watch closely as the loop connects!\n\n#shorts #viral #reels #whatif #science\n\nSubscribe for new mind-bending episodes every day!",
+      "tags": [
+        "viral",
+        "reels",
+        "shorts",
+        "whatif",
+        "science",
+        "trending",
+        "space exploration",
+        "astrophysics",
+        "black hole paradox",
+        "cosmic mysteries",
+        "nasa",
+        "james webb",
+        "astronomy facts",
+        "facts",
+        "animation",
+        "story"
+      ],
+      "pinned_comment": "The Sun's hidden acoustic engines heat the solar wind before it reaches Earth. What other secrets does our star hold?",
+      "video_path": "/home/runner/work/Automation/Automation/video-app/out/story_episode_74.mp4",
+      "thumbnail_path": "/home/runner/work/Automation/Automation/video-app/out/thumbnail_episode_74_C.jpg",
+      "duration": 34.8,
+      "size_mb": 17.05,
+      "enqueued_at": "2026-12-09T10:16:18.110196+00:00",
+      "status": "PENDING_QUOTA_RESET"
+    }
+  ]
 }

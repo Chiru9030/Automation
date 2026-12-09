@@ -7,14 +7,14 @@
   "youtube_units_today": 0,
   "youtube_quota_exhausted_today": false,
   "monthly_youtube_uploads": 0,
-  "monthly_episodes_rendered": 7,
+  "monthly_episodes_rendered": 8,
   "daily_i2v_clips": 5,
-  "daily_t2v_clips": 7,
+  "daily_t2v_clips": 12,
   "daily_parallax_clips": 8,
   "plan_notes": {
     "flow_daily_free_credits": 50,
     "flow_monthly_extra_credits": 1000,
     "cadence_target": "Every ~4h (at least every 5h), max valid daily quota"
   },
-  "last_updated_utc": "2026-12-09T09:59:12.317398+00:00"
+  "last_updated_utc": "2026-12-09T10:16:16.832671+00:00"
 }
