@@ -34,7 +34,7 @@ EPISODE: #{ep_num}
 6. Loop & Grammar Rule: EVERY scene — especially the final scene — MUST be 100% grammatically complete sentences ending cleanly with `.` or `?`. Never cut off mid-sentence. End with a razor-sharp twist that thematically echoes Scene 1.
 
 ═══ NARRATIVE ARC ═══
-• Scene 1 — The Hook (12–20 words): scroll-stopping opening with an exact verified stat, paradox, or sharp question (MUST end cleanly and contain a number, '?', '!', or immediate tension).
+• Scene 1 — The Hook (12–20 words): scroll-stopping opening with explicit numerical digits (0-9, e.g. '6,000', NEVER spell out numbers in words!) OR ending cleanly with '?' or '!' (zero bland declarative sentences).
 • Scene 2 — Beneath the Surface (16–22 words): concrete mechanism, scale, or hidden reality behind the headline.
 • Scene 3 — The Turning Point (16–22 words): surprising bottleneck, conflict, or verified consequence faithful to the subject domain.
 • Scene 4 — High-Stakes Impact (16–22 words): real-world stakes for technology, science, or human behavior (ONLY mention physical/atmospheric disaster if the topic itself is physics/cosmos).

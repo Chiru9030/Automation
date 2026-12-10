@@ -2,8 +2,10 @@ name: Autonomous Daily Story Video Pipeline
 
 on:
   schedule:
-    # Peak global Shorts hours: 15:00 UTC -> 08:30 PM IST / 10:00 AM EST (1-2 Shorts/day max).
-    - cron: '0 15 * * *'
+    # Off-:00 peak global Shorts slots (avoids GitHub top-of-hour cron queue drops):
+    # 02:23 UTC (~07:53 AM IST / 9:23 PM EST) and 15:17 UTC (~08:47 PM IST / 10:17 AM EST) — 1-2 Shorts/day.
+    - cron: '23 2 * * *'
+    - cron: '17 15 * * *'
   workflow_dispatch:
     inputs:
       custom_topic:

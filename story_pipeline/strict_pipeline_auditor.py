@@ -63,6 +63,37 @@ def hamming_distance(h1: int, h2: int) -> int:
     return bin(h1 ^ h2).count("1")
 
 
+SCENE1_HOOK_KEYWORDS = {
+    "what", "why", "how", "if", "imagine", "never", "did", "shocking",
+    "scientists", "engineers", "doctors", "astronomers", "researchers",
+    "nobody", "everything", "secret", "secrets", "within", "truth", "could",
+    "you", "your", "picture", "suppose", "freeze", "stunning", "leaked",
+    "exposed", "hidden", "banned", "actually", "paradox", "impossible",
+    "accidentally", "inside", "every", "zero", "only", "until", "without",
+    "behind", "when", "ever", "once", "one", "fake", "stop", "vanished",
+    "destroyed", "survived", "first", "last", "deepest", "fastest", "deadly",
+    "deadliest", "weird", "strange", "thousand", "million", "billion", "trillion",
+    "discovered", "surfaced", "ek", "yeh", "kya", "kaise",
+}
+SCENE1_HOOK_PHRASES = ("did you know", "this is", "right now")
+
+
+def has_scene1_hook_trigger(first_narration: str) -> bool:
+    """Returns True when Scene 1 opens with a concrete curiosity, numeric scale, or tension trigger."""
+    import re as _re
+
+    raw = (first_narration or "").strip()
+    if not raw:
+        return False
+    if _re.search(r"\d|[?!]", raw):
+        return True
+    low = raw.lower()
+    if any(p in low for p in SCENE1_HOOK_PHRASES):
+        return True
+    words = [w.strip(".,!?:;\"'—–-") for w in low.split()[:18]]
+    return any(w in SCENE1_HOOK_KEYWORDS for w in words if w)
+
+
 def audit_story_script(script_data: dict) -> bool:
     """Audits narrative structure, word counts, rapid scene cuts, and hook placements."""
     beats = script_data.get("scenes") or script_data.get("beats", [])
@@ -92,18 +123,7 @@ def audit_story_script(script_data: dict) -> bool:
     if first_beat.startswith(("today we", "in this video", "welcome back", "hello everyone")):
         raise QualityAuditError("Hook Rejection: Scene 1 opens with slow intro filler!")
 
-    hook_keywords = [
-        "what", "why", "how", "if", "imagine", "never", "did you know",
-        "shocking", "scientists", "engineers", "nobody", "everything",
-        "secret", "within", "truth", "this is", "could", "you",
-        "picture", "suppose", "freeze", "stunning", "leaked", "exposed",
-        "hidden", "banned", "actually", "paradox", "impossible", "accidentally",
-        "inside", "every", "zero", "only", "until", "without", "behind",
-        "when", "ever", "once", "one", "fake", "ek", "yeh", "kya", "kaise",
-    ]
-    import re as _re
-    has_hook = bool(_re.search(r"\d|[?!]", first_beat_raw)) or any(k in first_beat for k in hook_keywords)
-    if not has_hook:
+    if not has_scene1_hook_trigger(first_beat_raw):
         raise QualityAuditError("Hook Rejection: Scene 1 lacks a scroll-stopping curiosity, scale, or tension trigger!")
 
     beat1_words = len(beats[0]["narration"].split())

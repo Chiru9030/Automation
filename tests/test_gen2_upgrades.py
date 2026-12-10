@@ -526,7 +526,9 @@ class Gen2UpgradeTests(unittest.TestCase):
         self.assertGreater(words[-1]["end_sec"], words[0]["start_sec"])
 
         wf_txt = (root / ".github" / "workflows" / "story_pipeline.yml").read_text(encoding="utf-8")
-        self.assertIn("cron: '0 15 * * *'", wf_txt)
+        self.assertIn("cron: '17 15 * * *'", wf_txt)
+        self.assertIn("cron: '23 2 * * *'", wf_txt)
+        self.assertNotIn("cron: '0 15 * * *'", wf_txt)
         self.assertIn("~/.cache/kokoro", wf_txt)
         self.assertIn("CF_API_TOKEN", wf_txt)
         runner_txt = (root / "story_runner.py").read_text(encoding="utf-8")
@@ -969,6 +971,44 @@ class Gen2UpgradeTests(unittest.TestCase):
         wf_text = (pathlib.Path(__file__).resolve().parent.parent / ".github" / "workflows" / "story_pipeline.yml").read_text(encoding="utf-8")
         self.assertNotIn("FedericoCarboni/setup-ffmpeg", wf_text)
         self.assertIn("command -v ffmpeg", wf_text)
+
+    def test_scene1_hook_validator_blocks_flat_declaratives_before_audit(self) -> None:
+        from unittest import mock
+        from story_pipeline.strict_pipeline_auditor import has_scene1_hook_trigger
+        from story_pipeline import llm_router, viral_script_engine as vse
+
+        self.assertFalse(has_scene1_hook_trigger("A large group of asteroids drifts slowly beyond Saturn rings."))
+        self.assertTrue(has_scene1_hook_trigger("Over 6,000 uncharted worlds just surfaced beyond Neptune."))
+        self.assertTrue(has_scene1_hook_trigger("Astronomers discovered a swarm orbiting quietly past Neptune."))
+
+        seen_validators = []
+
+        def _fake_route(system_prompt, user_prompt, role="general", temperature=0.7, max_tokens=2048, validator=None):
+            seen_validators.append(validator)
+            bad_payload = {
+                "episode_title": "Test",
+                "top_hook_banner": "TEST HOOK BANNER",
+                "character_dna": "Dark orbital spacecraft in deep space with gold thermal panels",
+                "visual_anchor": "Deep obsidian space bathed in cold blue starlight",
+                "scenes": [
+                    {"scene_number": i, "beat_number": i, "narration": (
+                        "A bland sentence describing rocky objects moving calmly through orbit today."
+                        if i == 1 else
+                        f"Follow up beat {i} continues explaining the orbital mechanics cleanly here."
+                    ), "visual_prompt": "50mm shot of dark rocks"}
+                    for i in range(1, 6)
+                ],
+            }
+            with self.assertRaises(ValueError):
+                validator(bad_payload)
+            bad_payload["scenes"][0]["narration"] = "Over 6,000 uncharted objects just surfaced inside our outer solar system today."
+            validator(bad_payload)
+            return bad_payload, "Mock LLM"
+
+        with mock.patch.object(llm_router, "route_json_completion", side_effect=_fake_route):
+            out = vse.generate_viral_script({"topic": "6,000 New Objects", "episode": 78})
+        self.assertEqual(len(seen_validators), 1)
+        self.assertIn("6,000", out["beats"][0]["narration"])
 
 
 if __name__ == "__main__":

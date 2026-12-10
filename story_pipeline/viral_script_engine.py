@@ -91,6 +91,8 @@ def generate_viral_script(
     )
 
     def _validate_script_payload(d: dict) -> None:
+        from story_pipeline.strict_pipeline_auditor import has_scene1_hook_trigger
+
         scenes_chk = d.get("scenes") or d.get("beats", [])
         if not (5 <= len(scenes_chk) <= 7):
             raise ValueError(f"Expected 5-7 scenes, got {len(scenes_chk)}")
@@ -104,6 +106,8 @@ def generate_viral_script(
             raise ValueError(f"Scene 1 hook length {len(s1_words)} outside [6, 34]")
         if s1_low.startswith(("today we", "in this video", "welcome back", "hello everyone")):
             raise ValueError("Scene 1 opens with slow intro filler")
+        if not has_scene1_hook_trigger(s1):
+            raise ValueError("Scene 1 lacks a curiosity/numeric hook trigger (include digits 0-9 or end with '?' or '!')")
         last_nar = str(scenes_chk[-1].get("narration", "")).strip()
         if last_nar and last_nar[-1] not in ".!?\"'":
             raise ValueError(f"Final scene ends on incomplete punctuation: '{last_nar[-30:]}'")

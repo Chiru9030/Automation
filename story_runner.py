@@ -383,6 +383,11 @@ def process_next_story(custom_topic: str | None = None, publish: bool = True) ->
                 log_print(f"⚠️ [Script Rejection] Attempt {script_attempt}/4 failed: {s_err}")
                 learn_from_rejection("Stage 2 Script/Critic", str(s_err), script_data=script_data)
                 sugg = getattr(s_err, "suggestion", "")
+                if not sugg and ("hook rejection" in str(s_err).lower() or "scroll-stopping" in str(s_err).lower()):
+                    sugg = (
+                        "Scene 1 MUST contain explicit digits (0-9, e.g. '6,000', NOT words like 'six thousand') "
+                        "AND/OR end with '?' or '!' right away — rewrite Scene 1 as an urgent hook."
+                    )
                 draft_lines = ""
                 if isinstance(script_data, dict):
                     sc_list = script_data.get("scenes") or script_data.get("beats") or []
@@ -403,10 +408,14 @@ def process_next_story(custom_topic: str | None = None, publish: bool = True) ->
                     max_attempts=4,
                     action="Refining script with exact critic feedback...",
                 )
-                if script_attempt == 2 and not (custom_override and custom_override.strip()) and any(
-                    k in str(s_err).lower() for k in ("scientific hallucination", "not a verified", "physically implausible", "unsupported pseudoscience")
-                ):
-                    log_print("🔄 [Self-Heal Pivot] Rejecting flawed Stage 1 concept & pivoting to a fresh verifiable headline...")
+                should_pivot = not (custom_override and custom_override.strip()) and (
+                    (script_attempt == 2 and any(
+                        k in str(s_err).lower() for k in ("scientific hallucination", "not a verified", "physically implausible", "unsupported pseudoscience")
+                    ))
+                    or script_attempt == 3
+                )
+                if should_pivot:
+                    log_print("🔄 [Self-Heal Pivot] Rejecting stalled Stage 1 concept & pivoting to a fresh verifiable headline...")
                     used_list.append(chapter_title)
                     try:
                         topic_data = generate_news_grounded_topic(used_topics=used_list)

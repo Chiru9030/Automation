@@ -94,20 +94,9 @@ def gate1_script_structure(script: dict) -> bool:
     if first_lower.startswith(("today we", "in this video", "welcome back", "hello everyone", "let me tell you")):
         raise AuditFailure("Gate1-Script", f"Scene 1 opens with slow intro filler: '{first_narration[:70]}'")
 
-    hook_tokens = {
-        "what", "why", "how", "if", "imagine", "never", "did", "shocking",
-        "scientists", "engineers", "doctors", "nobody", "everything", "secret", "secrets",
-        "truth", "could", "you", "your", "picture", "freeze", "when", "ever", "one",
-        "fake", "stop", "hidden", "leaked", "exposed", "banned", "inside", "every",
-        "zero", "only", "actually", "paradox", "impossible", "accidentally", "behind",
-        "until", "without", "vanished", "destroyed", "survived", "first", "last",
-        "deepest", "fastest", "deadly", "weird", "strange", "tiny", "giant",
-    }
-    has_hook_signal = (
-        bool(re.search(r"\d|[?!]", first_narration))
-        or any(w.strip(".,!?:;\"'") in hook_tokens for w in first_words[:14])
-    )
-    if not has_hook_signal:
+    from story_pipeline.strict_pipeline_auditor import has_scene1_hook_trigger
+
+    if not has_scene1_hook_trigger(first_narration):
         raise AuditFailure("Gate1-Script", f"Scene 1 lacks a scroll-stopping tension/scale/curiosity trigger: '{first_narration[:80]}'")
 
     if len(narrations[0].split()) > 34:
