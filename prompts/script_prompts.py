@@ -12,7 +12,8 @@ Output STRICT JSON only — zero markdown, zero prose outside the JSON."""
 
 COHESIVE_FILM_SUFFIX = (
     "cinematic still, shot on 35mm ARRI Alexa, dramatic volumetric lighting, "
-    "shallow depth of field, moody film color grade, hyper-realistic, no text"
+    "shallow depth of field, moody film color grade, hyper-realistic, "
+    "no text, no screens, no UI labels, no signage"
 )
 
 CINEMATIC_SCRIPT_USER = """
@@ -45,8 +46,8 @@ EPISODE: #{ep_num}
 • visual_anchor: unified environment + lighting palette across all scenes.
 • For EVERY scene:
   - search_query: 2-4 concrete real-world photography nouns for stock/NASA lookup (never abstract words like "AI" or camera words — e.g. "server room glowing racks", "astronomical observatory telescope stars", "microscope petri dish bacteria").
-  - video_prompt: 35-55 word prompt putting the CORE CONCRETE VISUAL SUBJECT & NATURAL PHYSICAL MOTION FIRST (match documentaries naturally; do NOT force fake people into astronomy/hardware shots), plus lens token at the end.
-  - visual_prompt: concise 20-30 word subject-first visual description ending with unified film aesthetic (`cinematic still, shot on 35mm ARRI Alexa, dramatic volumetric lighting, shallow depth of field, moody film color grade, hyper-realistic, no text`).
+  - video_prompt: 35-55 word prompt putting the CORE CONCRETE VISUAL SUBJECT & NATURAL PHYSICAL MOTION FIRST (match documentaries naturally; do NOT force fake people into astronomy/hardware shots). Strictly AVOID computer monitors, laptop screens, dashboards, terminal UIs, holographic HUDs, charts, or signs/labels (renderers garble screen text) — prefer physical hardware, gold silicon wafers, glowing optical fibers, abstract light waveforms, or macro textures, plus lens token at the end.
+  - visual_prompt: concise 20-30 word subject-first visual description avoiding readable screens/monitors/UI labels (prefer abstract glowing waveforms, physical hardware, or macro shots) and ending with unified film aesthetic (`cinematic still, shot on 35mm ARRI Alexa, dramatic volumetric lighting, shallow depth of field, moody film color grade, hyper-realistic, no text, no screens, no UI labels, no signage`).
   - camera_motion: one of [smooth-zoom-in, smooth-lateral-pan-right, vertical-tilt-reveal,
     dramatic-pulse, climax-pull-back, loop-convergence-zoom].
   - sfx: one of [impact_boom, whoosh, pop, riser, heartbeat, silence].

@@ -22,6 +22,7 @@ PUBLIC_DIR = VIDEO_APP_DIR / "public"
 OUTPUT_DIR = VIDEO_APP_DIR / "out"
 
 CINEMA_GRADE_FILTER = "eq=contrast=1.08:saturation=1.12,noise=alls=6:allf=t+u,vignette=PI/5"
+SCENE_TRANSITION_SEC = 0.0  # Crisp hard cuts synced to SFX so detailed FLUX frames never bleed during dissolves
 
 
 def _compute_micro_cut_time(scene: dict, scene_dur_sec: float) -> float | None:
@@ -45,11 +46,11 @@ def _compute_micro_cut_time(scene: dict, scene_dur_sec: float) -> float | None:
 
 def build_cinema_video_filter_graph(
     scenes: list[dict],
-    crossfade_sec: float = 0.5,
+    crossfade_sec: float = SCENE_TRANSITION_SEC,
 ) -> tuple[str, list[float]]:
     """
     Builds unified FFmpeg filter_complex graph across all scene clips:
-    - Normalizes SAR/PTS/FPS/pix_fmt for seam-free xfade transitions
+    - Normalizes SAR/PTS/FPS/pix_fmt for seam-free hard cuts (or optional quick xfade)
     - Injects clean mid-scene 1.0x -> 1.08x punch-in micro-cuts on scenes > 4.5s
     - Applies uniform cinema grade + organic film grain + soft vignette onto [outv]
     """
@@ -57,29 +58,37 @@ def build_cinema_video_filter_graph(
     parts: list[str] = []
     micro_cuts: list[float] = []
     running_timeline = 0.0
+    hard_cut = crossfade_sec <= 0.0
 
     for i, sc in enumerate(scenes):
         sc_dur = sc.get("duration_in_frames", 360) / 30.0
         punch_t = _compute_micro_cut_time(sc, sc_dur)
         if punch_t is not None:
+            h2_trim = f"trim=start={punch_t:.3f}:end={sc_dur:.3f}" if hard_cut else f"trim=start={punch_t:.3f}"
             parts.append(
                 f"[{i}:v]setsar=1,setpts=PTS-STARTPTS,fps=30,format=yuv420p,split=2[p1_{i}][p2_{i}];"
                 f"[p1_{i}]trim=start=0:end={punch_t:.3f},setpts=PTS-STARTPTS[h1_{i}];"
-                f"[p2_{i}]trim=start={punch_t:.3f},setpts=PTS-STARTPTS,crop=1000:1778:40:71,scale=1080:1920:flags=lanczos,setsar=1[h2_{i}];"
+                f"[p2_{i}]{h2_trim},setpts=PTS-STARTPTS,crop=1000:1778:40:71,scale=1080:1920:flags=lanczos,setsar=1[h2_{i}];"
                 f"[h1_{i}][h2_{i}]concat=n=2:v=1:a=0,fps=30,format=yuv420p[nv{i}]"
             )
             micro_cuts.append(round(running_timeline + punch_t, 3))
         else:
-            parts.append(f"[{i}:v]setsar=1,setpts=PTS-STARTPTS,fps=30,format=yuv420p[nv{i}]")
+            trim_expr = f"trim=duration={sc_dur:.3f}," if hard_cut else ""
+            parts.append(f"[{i}:v]{trim_expr}setsar=1,setpts=PTS-STARTPTS,fps=30,format=yuv420p[nv{i}]")
         running_timeline += sc_dur
 
-    last_v = "[nv0]"
-    running_offset = 0.0
-    for i in range(1, n_clips):
-        running_offset += scenes[i - 1].get("duration_in_frames", 360) / 30.0
-        next_v = f"[vx_{i}]"
-        parts.append(f"{last_v}[nv{i}]xfade=transition=fade:duration={crossfade_sec}:offset={running_offset:.3f}{next_v}")
-        last_v = next_v
+    if hard_cut:
+        concat_inputs = "".join(f"[nv{i}]" for i in range(n_clips))
+        parts.append(f"{concat_inputs}concat=n={n_clips}:v=1:a=0,fps=30,format=yuv420p[v_joined]")
+        last_v = "[v_joined]"
+    else:
+        last_v = "[nv0]"
+        running_offset = 0.0
+        for i in range(1, n_clips):
+            running_offset += scenes[i - 1].get("duration_in_frames", 360) / 30.0
+            next_v = f"[vx_{i}]"
+            parts.append(f"{last_v}[nv{i}]xfade=transition=fade:duration={crossfade_sec}:offset={running_offset:.3f}{next_v}")
+            last_v = next_v
 
     # Zero fade-in from black (instant Frame-1 bright hook) + unified film look on [outv]
     parts.append(f"{last_v}{CINEMA_GRADE_FILTER},format=yuv420p[outv]")
@@ -173,13 +182,12 @@ def render_fast_story_video(script_data: dict, out_mp4: Path) -> Path:
 
     log_print(f"\n⚡ [Lightning Video Engine] Assembling {len(scenes)} cinematic rapid-cut scenes via native hardware acceleration...")
 
-    # Step 1: Render or Retrieve AI Video Clip for each scene (with handle for smooth crossfades)
-    # Gen-2: Use pre-generated exact-duration AI clips (I2V/T2V) from text_to_video_engine when available
+    # Step 1: Render or Retrieve AI Video Clip for each scene (locked to exact voiceover frames for crisp hard cuts)
     clip_paths = []
-    T_TRANS = 0.5  # 0.5s smooth crossfade between scenes
+    T_TRANS = SCENE_TRANSITION_SEC
     for i, sc in enumerate(scenes):
         clip_p = temp_dir / f"clip_{i+1}.mp4"
-        extra_frames = int(T_TRANS * 30) if i < len(scenes) - 1 else 0
+        extra_frames = int(T_TRANS * 30) if (T_TRANS > 0 and i < len(scenes) - 1) else 0
         orig_frames = sc.get("duration_in_frames", 360)
         target_dur = (orig_frames + extra_frames) / 30.0
         pre_generated = sc.get("generated_video_path")
@@ -221,7 +229,7 @@ def render_fast_story_video(script_data: dict, out_mp4: Path) -> Path:
             log_print(f"  🎬 Scene {i+1}/{len(scenes)} clip ready ({orig_frames/30:.1f}s + {extra_frames/30:.1f}s handle)")
         clip_paths.append(clip_p)
 
-    # Step 2: Micro-Cuts, Cinema Grade & Smooth Crossfade Cuts via FFmpeg xfade
+    # Step 2: Micro-Cuts, Cinema Grade & Crisp Hard Cuts via FFmpeg
     visuals_only = temp_dir / "visuals_combined.mp4"
     concat_list = temp_dir / "concat_list.txt"
     inputs = []
@@ -241,7 +249,8 @@ def render_fast_story_video(script_data: dict, out_mp4: Path) -> Path:
         str(visuals_only),
     ]
     try:
-        log_print(f"  🌊 [Lightning Video Engine] Stitching {len(clip_paths)} scenes with {len(micro_cut_timestamps)} micro-cuts & cinema grade...")
+        cut_mode_lbl = "hard cuts" if T_TRANS <= 0.0 else f"{T_TRANS:.2f}s cuts"
+        log_print(f"  🌊 [Lightning Video Engine] Stitching {len(clip_paths)} scenes with {cut_mode_lbl}, {len(micro_cut_timestamps)} micro-cuts & cinema grade...")
         subprocess.run(cmd_xfade, check=True, capture_output=True)
     except Exception as e_xfade:
         log_print(f"⚠️ xfade/cinema notice ({e_xfade}), falling back to graded concat...")
@@ -336,19 +345,17 @@ def render_fast_story_video(script_data: dict, out_mp4: Path) -> Path:
         sfx_labels.append(label)
         audio_stream_idx += 1
 
-    # Layer 3: Exact Crossfade-Locked Transition Whooshes, Booms & Riser
+    # Layer 3: Hard-Cut Locked Transition Whooshes, Booms & Riser
     for cut_sec, cut_idx in cut_timestamps:
         if cut_idx == max(2, len(scenes) - 2) and riser_file.exists():
-            # Tension riser swells smoothly right into the climax cut
-            riser_offset_ms = max(0, int((cut_sec - 1.90) * 1000))
+            # 1.6s riser swells continuously and crests right on the climax hard cut
+            riser_offset_ms = max(0, int((cut_sec - 1.55) * 1000))
             audio_inputs.extend(["-i", str(riser_file)])
             label = f"[riser_{audio_stream_idx}]"
             filter_inputs.append(f"[{audio_stream_idx}:a]adelay={riser_offset_ms}|{riser_offset_ms},stereowiden=delay=22:feedback=0.25:crossfeed=0.2:drymix=0.82,volume=0.52{label}")
             sfx_labels.append(label)
             audio_stream_idx += 1
 
-        # xfade starts at cut_sec and peaks at cut_sec + 0.25s; a 0.48s whoosh at cut_sec peaks DEAD ON the dissolve!
-        offset_ms = max(0, int(cut_sec * 1000))
         sfx_target = whoosh_file if cut_idx % 2 == 1 else boom_file
         if not sfx_target.exists():
             sfx_target = whoosh_file if whoosh_file.exists() else boom_file
@@ -358,23 +365,33 @@ def render_fast_story_video(script_data: dict, out_mp4: Path) -> Path:
             label = f"[cut_sfx_{audio_stream_idx}]"
             vol = 0.62 if "boom" in sfx_target.name else 0.72
             if "whoosh" in sfx_target.name:
+                # Whoosh (0.55s) crests ~140ms into the stem: pre-trigger by 140ms so air peak hits DEAD ON the hard cut!
+                offset_ms = max(0, int((cut_sec - 0.14) * 1000))
                 pan_filter = "pan=stereo|c0=0.88*c0+0.12*c1|c1=0.20*c0+0.80*c1" if cut_idx % 2 == 1 else "pan=stereo|c0=0.20*c0+0.80*c1|c1=0.88*c0+0.12*c1"
-                filter_inputs.append(f"[{audio_stream_idx}:a]adelay={offset_ms}|{offset_ms},{pan_filter},volume={vol}{label}")
+                filter_inputs.append(
+                    f"[{audio_stream_idx}:a]atrim=0:0.42,afade=t=in:st=0:d=0.02,afade=t=out:st=0.28:d=0.14,"
+                    f"adelay={offset_ms}|{offset_ms},{pan_filter},volume={vol}{label}"
+                )
             else:
+                # Sub-bass impact boom hits right on frame 0 of the incoming scene
+                offset_ms = max(0, int(cut_sec * 1000))
                 filter_inputs.append(f"[{audio_stream_idx}:a]adelay={offset_ms}|{offset_ms},volume={vol}{label}")
             sfx_labels.append(label)
             audio_stream_idx += 1
 
-    # Layer 3b: Subtle Micro-Cut Whooshes on Mid-Scene Punch-Ins
+    # Layer 3b: Subtle Micro-Cut Whip-Whooshes Snapped to Mid-Scene Punch-Ins
     if whoosh_file.exists():
         for m_idx, m_sec in enumerate(micro_cut_timestamps):
             if m_sec <= 0.6:
                 continue
-            m_ms = int(m_sec * 1000)
+            m_ms = max(0, int((m_sec - 0.12) * 1000))
             audio_inputs.extend(["-i", str(whoosh_file)])
             label = f"[micro_whoosh_{audio_stream_idx}]"
             pan_m = "pan=stereo|c0=0.80*c0+0.20*c1|c1=0.25*c0+0.75*c1" if m_idx % 2 == 0 else "pan=stereo|c0=0.25*c0+0.75*c1|c1=0.80*c0+0.20*c1"
-            filter_inputs.append(f"[{audio_stream_idx}:a]adelay={m_ms}|{m_ms},{pan_m},volume=0.34{label}")
+            filter_inputs.append(
+                f"[{audio_stream_idx}:a]atrim=0:0.36,afade=t=in:st=0:d=0.02,afade=t=out:st=0.22:d=0.14,"
+                f"adelay={m_ms}|{m_ms},{pan_m},volume=0.34{label}"
+            )
             sfx_labels.append(label)
             audio_stream_idx += 1
 

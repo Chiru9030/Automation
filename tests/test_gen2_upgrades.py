@@ -888,6 +888,88 @@ class Gen2UpgradeTests(unittest.TestCase):
                 self_trainer.LEARNED_RULES_FILE = orig_rules
                 training_pipeline.TRAINING_FAILURES_FILE = orig_fail
 
+    def test_script_prompts_forbid_screens_and_gate3_rejects_garbled_text(self) -> None:
+        from unittest import mock
+        from PIL import Image, ImageDraw
+        from prompts.script_prompts import CINEMATIC_SCRIPT_USER, COHESIVE_FILM_SUFFIX
+        from story_pipeline import strict_auditor_v2 as sa2
+
+        self.assertIn("no screens", COHESIVE_FILM_SUFFIX)
+        self.assertIn("no UI labels", COHESIVE_FILM_SUFFIX)
+        self.assertIn("monitors", CINEMATIC_SCRIPT_USER)
+        self.assertIn("abstract glowing waveforms", CINEMATIC_SCRIPT_USER)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            imgs = {}
+            for idx in (1, 2):
+                p = pathlib.Path(tmp) / f"s{idx}.jpg"
+                im = Image.new("RGB", (1080, 1920), (15, 25, 45))
+                draw = ImageDraw.Draw(im)
+                for step in range(0, 1080, 70):
+                    draw.line([(step, 0), (1080 - step, 1920)], fill=(200, 220, 255), width=5)
+                im.save(p, "JPEG", quality=95)
+                imgs[idx] = p
+            scenes = [
+                {"beat_number": 1, "narration": "Silicon chip glowing.", "search_query": "gold microchip macro"},
+                {"beat_number": 2, "narration": "Fiber optics pulse.", "search_query": "glowing optical fibers"},
+            ]
+
+            with mock.patch.object(
+                sa2,
+                "route_vision_json_audit",
+                return_value=({
+                    "subject_match": True,
+                    "coherent": True,
+                    "watermark_free": True,
+                    "has_text_poster": False,
+                    "no_garbled_text": False,
+                    "failed_images": [2],
+                    "score": 7.5,
+                    "verdict": "PASS",
+                    "issue": "Screen contains garbled gibberish UI text",
+                }, "NIM Vision"),
+            ):
+                with self.assertRaises(sa2.AuditFailure) as ctx:
+                    sa2.gate3_image_assets(imgs, scenes, run_vision_audit=True)
+                self.assertEqual(ctx.exception.gate, "Gate3-Vision")
+                self.assertEqual(ctx.exception.failed_beats, [2])
+
+            with mock.patch.object(
+                sa2,
+                "route_vision_json_audit",
+                return_value=({
+                    "subject_match": True,
+                    "coherent": True,
+                    "watermark_free": True,
+                    "has_text_poster": False,
+                    "no_garbled_text": True,
+                    "score": 9.0,
+                    "verdict": "PASS",
+                }, "NIM Vision"),
+            ):
+                self.assertTrue(sa2.gate3_image_assets(imgs, scenes, run_vision_audit=True))
+
+    def test_hard_cut_filter_graph_and_removed_node20_ffmpeg_action(self) -> None:
+        from story_pipeline.fast_video_engine import build_cinema_video_filter_graph, SCENE_TRANSITION_SEC
+
+        self.assertEqual(SCENE_TRANSITION_SEC, 0.0)
+        scenes = [
+            {"duration_in_frames": 180, "words": []},
+            {"duration_in_frames": 180, "words": []},
+            {"duration_in_frames": 105, "words": []},
+        ]
+        fg_hard, micro_cuts = build_cinema_video_filter_graph(scenes)
+        self.assertIn("concat=n=3:v=1:a=0", fg_hard)
+        self.assertNotIn("xfade=", fg_hard)
+        self.assertEqual(len(micro_cuts), 2)
+
+        fg_quick, _ = build_cinema_video_filter_graph(scenes, crossfade_sec=0.10)
+        self.assertIn("xfade=transition=fade:duration=0.1", fg_quick)
+
+        wf_text = (pathlib.Path(__file__).resolve().parent.parent / ".github" / "workflows" / "story_pipeline.yml").read_text(encoding="utf-8")
+        self.assertNotIn("FedericoCarboni/setup-ffmpeg", wf_text)
+        self.assertIn("command -v ffmpeg", wf_text)
+
 
 if __name__ == "__main__":
     unittest.main()

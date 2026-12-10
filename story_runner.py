@@ -509,7 +509,7 @@ def process_next_story(custom_topic: str | None = None, publish: bool = True) ->
             output_dir=video_clips_dir,
             prefer_ai_video=prefer_ai,
             video_mode=effective_mode,
-            crossfade_sec=0.5,
+            crossfade_sec=0.0,
         )
         for idx, b in enumerate(beats):
             bn = b.get("beat_number", idx + 1)
@@ -530,7 +530,7 @@ def process_next_story(custom_topic: str | None = None, publish: bool = True) ->
         script_data["scenes"] = beats
 
         # HARD Gate 4: Verify every scene clip resolution, sync duration & real motion
-        gate4_video_clips(scene_videos, beats, crossfade_sec=0.5)
+        gate4_video_clips(scene_videos, beats, crossfade_sec=0.0)
 
         # Generate genre-tailored sound design & 3-act audio arc
         current_stage = "Audio Mixing & BGM Engine"

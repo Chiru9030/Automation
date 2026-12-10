@@ -295,11 +295,12 @@ def gate3_image_assets(images_map: dict, scenes: list, run_vision_audit: bool = 
                 f"Inspect these {len(batch_paths)} vertical 9:16 images ({expected_subjects}). Short summary: '{summary}'. "
                 "Check for: (1) ugly watermark logos, (2) severely distorted limbs/blobs, "
                 "(3) flat text/alphabet/typography posters (e.g. giant floating letters/quotes with no photographic scene), "
-                "(4) clear visual/domain mismatch with any image's assigned expected subject (e.g. wrong food/objects/biological cells/unrelated subject). "
+                "(4) clear visual/domain mismatch with any image's assigned expected subject (e.g. wrong food/objects/biological cells/unrelated subject), "
+                "(5) garbled/gibberish AI-rendered text, warped letters, or unreadable UI labels on computer screens, monitors, dashboards, or signage (set no_garbled_text=false and add its 1-based index to failed_images if any gibberish letters appear). "
                 "Also write ONE short 10-16 word 'i2v_motions' string PER image describing ONLY subtle, realistic physical motion "
                 "of the EXACT objects visible inside that image (do NOT invent people or faces absent from the photo!). "
                 "Output JSON ONLY: "
-                '{"coherent": true/false, "subject_match": true/false, "watermark_free": true/false, "has_text_poster": true/false, '
+                '{"coherent": true/false, "subject_match": true/false, "watermark_free": true/false, "has_text_poster": true/false, "no_garbled_text": true/false, '
                 '"score": 0-10, "verdict": "PASS"|"FAIL", "issue": "null or reason", "failed_images": [1-based mismatched indices], "i2v_motions": ["..."]}'
             )
             v_res, v_prov = route_vision_json_audit(batch_paths, v_prompt)
@@ -317,12 +318,24 @@ def gate3_image_assets(images_map: dict, scenes: list, run_vision_audit: bool = 
 
             log_print(
                 f"  👁️ [Gate3-Vision ({v_prov})] batch={len(batch_paths)} verdict={v_res.get('verdict')} "
-                f"score={v_res.get('score')} watermark_free={v_res.get('watermark_free')}"
+                f"score={v_res.get('score')} watermark_free={v_res.get('watermark_free')} "
+                f"no_garbled_text={v_res.get('no_garbled_text', True)}"
             )
             is_poster = bool(v_res.get("has_text_poster", False))
+            has_garbled_text = v_res.get("no_garbled_text") is False
             is_mismatch = v_res.get("subject_match") is False or v_res.get("coherent") is False
-            if str(v_res.get("verdict", "")).upper() == "FAIL" or float(v_res.get("score", 8)) < 5.5 or is_poster or is_mismatch:
-                reason = v_res.get("issue") or ("Flat text/typography poster detected" if is_poster else "Visual subject mismatch")
+            if (
+                str(v_res.get("verdict", "")).upper() == "FAIL"
+                or float(v_res.get("score", 8)) < 5.5
+                or is_poster
+                or has_garbled_text
+                or is_mismatch
+            ):
+                reason = v_res.get("issue") or (
+                    "Garbled AI screen/UI text detected"
+                    if has_garbled_text
+                    else ("Flat text/typography poster detected" if is_poster else "Visual subject mismatch")
+                )
                 failed_beats = _extract_failed_beats_from_vision(v_res, str(reason), batch_idxs, scenes)
                 raise AuditFailure(
                     "Gate3-Vision",
@@ -386,7 +399,7 @@ def audit_broll_frame_vision(
 
 
 # ─── GATE 4: HARD VIDEO CLIPS MOTION & DURATION AUDIT ─────────────────────────
-def gate4_video_clips(videos_map: dict, scenes: list, min_motion_diff: float | None = None, crossfade_sec: float = 0.5) -> bool:
+def gate4_video_clips(videos_map: dict, scenes: list, min_motion_diff: float | None = None, crossfade_sec: float = 0.0) -> bool:
     cal = load_calibration()
     motion_bar = float(min_motion_diff if min_motion_diff is not None else cal.get("video_min_motion_diff", 3.5))
     failures: list[str] = []

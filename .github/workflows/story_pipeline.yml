@@ -58,13 +58,12 @@ jobs:
           python-version: '3.12'
           cache: 'pip'
 
-      - name: Set up FFmpeg
-        uses: FedericoCarboni/setup-ffmpeg@v3
-        with:
-          ffmpeg-version: release
-
-      - name: Ensure System Fonts
+      - name: Ensure FFmpeg & System Fonts
         run: |
+          if ! command -v ffmpeg >/dev/null 2>&1 || ! command -v ffprobe >/dev/null 2>&1; then
+            sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+          fi
+          ffmpeg -version | head -n 2
           sudo apt-get install -y --no-install-recommends fonts-liberation fonts-dejavu-core || true
 
       - name: Cache Python Dependencies

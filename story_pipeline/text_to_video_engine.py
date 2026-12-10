@@ -1382,7 +1382,7 @@ def generate_all_scene_videos(
     output_dir: Path,
     prefer_ai_video: bool = True,
     video_mode: str = "i2v",
-    crossfade_sec: float = 0.5,
+    crossfade_sec: float = 0.0,
 ) -> tuple[dict[int, Path], dict[str, int]]:
     """
     Generates exact-duration video clips for all scenes (including +crossfade_sec handles
