@@ -7,6 +7,6 @@
   "strict_llm_min_score": 7.5,
   "video_min_motion_diff": 3.5,
   "total_failures_triaged": 7,
-  "total_episodes_scored": 14,
+  "total_episodes_scored": 15,
   "last_failure_timestamp": "2026-12-10T17:46:06.478585+00:00"
 }
