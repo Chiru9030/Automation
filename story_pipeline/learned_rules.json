@@ -7,8 +7,8 @@
     "Ensure natural punctuation without ellipsis pauses so edge-tts emits clean word boundaries.",
     "Every video_prompt must specify natural camera movement and grounded physical motion matching the actual scene image.",
     "Never extrapolate or invent unverified statistics or domain-alien disasters; cite ONLY exact facts from the headline.",
-    "Every video_prompt must specify bold camera movement plus moving foreground elements (sparks, waves, debris).",
-    "Open Scene 1 with an immediate stakes-first discovery, paradox, or tension fact under 18 words (no slow throat-clearing)."
+    "Open Scene 1 with an immediate stakes-first discovery, paradox, or tension fact under 18 words (no slow throat-clearing).",
+    "Every video_prompt must specify bold camera movement plus moving foreground elements (sparks, waves, debris)."
   ],
   "winning_patterns": [
     "Rotate scroll-stopping hooks: startling real discovery, hidden design flaw, counter-intuitive body/history fact, or extreme physics paradox.",
@@ -46,5 +46,5 @@
       "score": 8.0
     }
   ],
-  "updated_utc": "2026-12-12T17:03:54.459752+00:00"
+  "updated_utc": "2026-12-13T06:01:55.722766+00:00"
 }
