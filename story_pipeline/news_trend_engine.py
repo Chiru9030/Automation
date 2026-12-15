@@ -113,24 +113,65 @@ def _load_history_state() -> tuple[int, list[str]]:
         return 1, []
 
 
-def _is_topic_duplicate(candidate: str, used_topics: list[str]) -> bool:
+_DEDUP_STOPWORDS = {
+    "what", "when", "where", "which", "while", "with", "that", "this", "from", "into",
+    "just", "most", "more", "about", "after", "before", "away", "near", "over", "under",
+    "earth", "secret", "hidden", "scientists", "engineers", "researchers", "inside",
+    "shocking", "happens", "nasa", "tiny", "giant", "modern", "how", "why", "the", "and",
+    "for", "our", "your", "new", "real", "truth", "story", "behind", "found", "turning",
+}
+
+
+def _normalize_topic_tokens(text: str) -> tuple[list[str], set[str], set[str]]:
+    """Extracts ordered stemmed tokens, unique token set, and distinctive 2-word entity phrases."""
     import re
+
+    raw_words = re.findall(r"[a-z0-9]+", (text or "").lower())
+    stemmed_all: list[str] = []
+    for w in raw_words:
+        if len(w) <= 1 and not w.isdigit():
+            continue
+        if len(w) >= 5 and w.endswith("ing") and not w.endswith(("ring", "king", "thing")):
+            w = w[:-3]
+        elif len(w) >= 5 and w.endswith("ed") and not w.endswith("eed"):
+            w = w[:-2]
+        elif len(w) >= 4 and w.endswith("ies"):
+            w = w[:-3] + "y"
+        elif len(w) >= 4 and w.endswith("s") and not w.endswith(("ss", "us", "is")):
+            w = w[:-1]
+        stemmed_all.append(w)
+
+    content = [w for w in stemmed_all if (len(w) >= 3 or w.isdigit()) and w not in _DEDUP_STOPWORDS]
+    phrases = {f"{content[i]} {content[i + 1]}" for i in range(len(content) - 1)}
+    # Also capture numeric+unit or proper-name pairs like "voyager 1" / "15 billion"
+    for i in range(len(stemmed_all) - 1):
+        a, b = stemmed_all[i], stemmed_all[i + 1]
+        if (a.isdigit() or b.isdigit()) and a not in _DEDUP_STOPWORDS and b not in _DEDUP_STOPWORDS:
+            phrases.add(f"{a} {b}")
+    return content, set(content), phrases
+
+
+def _is_topic_duplicate(candidate: str, used_topics: list[str]) -> bool:
     cand_low = (candidate or "").lower().strip()
     if not cand_low:
         return True
-    stop = {"what", "when", "where", "which", "while", "with", "that", "this", "from", "into", "just", "most", "more", "about", "after", "before", "earth", "secret", "hidden", "scientists", "inside", "shocking", "happens"}
-    cand_tokens = {t for t in re.findall(r"[a-z0-9]{3,}", cand_low) if t not in stop}
+    _, cand_tokens, cand_phrases = _normalize_topic_tokens(cand_low)
     for u in used_topics or []:
         u_low = (u or "").lower().strip()
         if not u_low:
             continue
-        if cand_low == u_low or cand_low in u_low or u_low in cand_low:
+        if cand_low == u_low or (len(cand_low) >= 12 and (cand_low in u_low or u_low in cand_low)):
             return True
-        u_tokens = {t for t in re.findall(r"[a-z0-9]{3,}", u_low) if t not in stop}
+        _, u_tokens, u_phrases = _normalize_topic_tokens(u_low)
+        if cand_phrases and u_phrases and (cand_phrases & u_phrases):
+            return True
         if cand_tokens and u_tokens:
             overlap = len(cand_tokens & u_tokens)
+            min_len = min(len(cand_tokens), len(u_tokens))
             union = len(cand_tokens | u_tokens)
-            if union > 0 and (overlap / union) >= 0.55 and overlap >= 3:
+            if (min_len > 0 and overlap >= 2 and (overlap / min_len) >= 0.50) or (
+                union > 0 and overlap >= 3 and (overlap / union) >= 0.45
+            ):
                 return True
     return False
 
@@ -211,8 +252,7 @@ def _fallback_topic(ep_num: int, used_topics: list[str], fallback_pool: Optional
             log_recoverable_error("news_trend_engine.import_pool", exc)
             fallback_pool = []
 
-    used_lower = {t.lower() for t in (used_topics or [])}
-    unused = [t for t in (fallback_pool or []) if t.get("topic", "").lower() not in used_lower]
+    unused = [t for t in (fallback_pool or []) if t.get("topic") and not _is_topic_duplicate(t["topic"], used_topics or [])]
     pool = unused if unused else (fallback_pool or [])
     chosen = dict(random.choice(pool)) if pool else {
         "topic": "What happens if Earth loses its magnetic field for 60 seconds?",

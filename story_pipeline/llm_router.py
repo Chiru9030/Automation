@@ -183,74 +183,48 @@ def _call_gemini_text(
 def _build_provider_candidates(role: str = "general") -> list[tuple[str, str, str, str]]:
     """
     Returns ordered (provider_label, kind, url_or_model, model_id) candidates.
-    Cross-routes script generators and harsh critics so the same model doesn't self-grade.
+    Prioritizes NVIDIA NIM (nemotron-3.5-super-vl-120b-a12b) as primary across Topic/Script/Critic,
+    with Gemini and Groq configured cleanly as automatic failovers.
     """
     candidates: list[tuple[str, str, str, str]] = []
     gemini_key = _clean_secret("GEMINI_API_KEY")
     nvidia_key = _clean_secret("NVIDIA_API_KEY")
+    groq_key = _clean_secret("GROQ_API_KEY")
 
-    nim_audit = [
-        "nvidia/nemotron-3.5-super-vl-120b-a12b",
-        "nvidia/nemotron-3.5-lightning-30b-a3b",
-    ]
-    nim_gen = [
-        "nvidia/nemotron-3.5-super-vl-120b-a12b",
+    nim_primary = "nvidia/nemotron-3.5-super-vl-120b-a12b"
+    nim_backups = [
         "nvidia/nemotron-3.5-lightning-30b-a3b",
         "nvidia/nemotron-3.5-bolt-e4b",
     ]
-    gem_fast = [
-        "gemini-3.5-flash",
-        "gemini-3.6-flash",
-        "gemini-3.1-flash-lite",
-        "gemini-3.5-flash-lite",
-    ]
+    gem_primary = ["gemini-3.5-flash", "gemini-3.6-flash"]
+    gem_lites = ["gemini-3.1-flash-lite", "gemini-3.5-flash-lite"]
 
-    groq_key = _clean_secret("GROQ_API_KEY")
-    if role == "audit":
+    def _add_nim(models: list[str]) -> None:
         if nvidia_key:
-            for nm in nim_audit:
+            for nm in models:
                 candidates.append((f"NVIDIA NIM ({nm})", "openai", f"https://integrate.api.nvidia.com/v1/chat/completions|{nvidia_key}", nm))
+
+    def _add_gemini(models: list[str]) -> None:
         if gemini_key:
-            for gm in gem_fast:
+            for gm in models:
                 candidates.append((f"Gemini ({gm})", "gemini", gemini_key, gm))
+
+    def _add_groq() -> None:
         if groq_key:
             candidates.append(("Groq (llama-3.3-70b-versatile)", "openai", f"https://api.groq.com/openai/v1/chat/completions|{groq_key}", "llama-3.3-70b-versatile"))
-    elif role == "script_retry":
-        if nvidia_key:
-            for nm in nim_gen[:2]:
-                candidates.append((f"NVIDIA NIM ({nm})", "openai", f"https://integrate.api.nvidia.com/v1/chat/completions|{nvidia_key}", nm))
-        if gemini_key:
-            for gm in gem_fast:
-                candidates.append((f"Gemini ({gm})", "gemini", gemini_key, gm))
-        if groq_key:
-            candidates.append(("Groq (llama-3.3-70b-versatile)", "openai", f"https://api.groq.com/openai/v1/chat/completions|{groq_key}", "llama-3.3-70b-versatile"))
-    elif role == "script":
-        if gemini_key:
-            candidates.append(("Gemini (gemini-3.5-flash)", "gemini", gemini_key, "gemini-3.5-flash"))
-        if nvidia_key:
-            candidates.append((f"NVIDIA NIM ({nim_gen[0]})", "openai", f"https://integrate.api.nvidia.com/v1/chat/completions|{nvidia_key}", nim_gen[0]))
-        if gemini_key:
-            candidates.append(("Gemini (gemini-3.6-flash)", "gemini", gemini_key, "gemini-3.6-flash"))
-        if groq_key:
-            candidates.append(("Groq (llama-3.3-70b-versatile)", "openai", f"https://api.groq.com/openai/v1/chat/completions|{groq_key}", "llama-3.3-70b-versatile"))
-        if nvidia_key:
-            for nm in nim_gen[1:]:
-                candidates.append((f"NVIDIA NIM ({nm})", "openai", f"https://integrate.api.nvidia.com/v1/chat/completions|{nvidia_key}", nm))
-        if gemini_key:
-            for gm in ["gemini-3.1-flash-lite", "gemini-3.5-flash-lite"]:
-                candidates.append((f"Gemini ({gm})", "gemini", gemini_key, gm))
+
+    if role in ("audit", "script_retry"):
+        _add_nim([nim_primary, nim_backups[0]])
+        _add_groq()
+        _add_gemini(gem_primary + gem_lites)
+        _add_nim(nim_backups[1:])
     else:
-        if gemini_key:
-            for gm in gem_fast[:2]:
-                candidates.append((f"Gemini ({gm})", "gemini", gemini_key, gm))
-        if nvidia_key:
-            for nm in nim_gen:
-                candidates.append((f"NVIDIA NIM ({nm})", "openai", f"https://integrate.api.nvidia.com/v1/chat/completions|{nvidia_key}", nm))
-        if groq_key:
-            candidates.append(("Groq (llama-3.3-70b-versatile)", "openai", f"https://api.groq.com/openai/v1/chat/completions|{groq_key}", "llama-3.3-70b-versatile"))
-        if gemini_key:
-            for gm in gem_fast[2:]:
-                candidates.append((f"Gemini ({gm})", "gemini", gemini_key, gm))
+        # Topic, Script & General: NIM 120B primary (0 failures in prod), then Gemini & Groq failovers
+        _add_nim([nim_primary])
+        _add_gemini(gem_primary)
+        _add_groq()
+        _add_nim(nim_backups)
+        _add_gemini(gem_lites)
 
     xai_key = _clean_secret("XAI_API_KEY")
     if xai_key:

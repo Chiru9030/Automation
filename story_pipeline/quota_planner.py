@@ -105,6 +105,11 @@ def save_quota_state(state: dict[str, Any]) -> None:
     QUOTA_STATE_FILE.write_text(json.dumps(state, indent=2), encoding="utf-8")
 
 
+def use_custom_thumbnails() -> bool:
+    """Custom thumbnail API uploads are skipped on Shorts by default (saves 50 units & avoids 403)."""
+    return os.getenv("SKIP_CUSTOM_THUMBNAILS", "true").lower() not in ("true", "1", "yes")
+
+
 def can_upload_youtube_today() -> tuple[bool, str, bool]:
     """
     Returns (allowed_to_upload, reason, allow_optional_comment).
@@ -124,10 +129,11 @@ def can_upload_youtube_today() -> tuple[bool, str, bool]:
         return False, f"Daily maximum upload target reached ({uploads_today}/{max_cap} Shorts for {state['pt_date']} PT).", False
 
     remaining = limit - used
-    if remaining < YOUTUBE_INSERT_COST + YOUTUBE_THUMB_COST:
-        return False, f"Insufficient YouTube API quota units remaining today ({remaining} < {YOUTUBE_INSERT_COST + YOUTUBE_THUMB_COST}).", False
+    thumb_cost = YOUTUBE_THUMB_COST if use_custom_thumbnails() else 0
+    if remaining < YOUTUBE_INSERT_COST + thumb_cost:
+        return False, f"Insufficient YouTube API quota units remaining today ({remaining} < {YOUTUBE_INSERT_COST + thumb_cost}).", False
 
-    allow_comment = remaining >= (YOUTUBE_INSERT_COST + YOUTUBE_THUMB_COST + YOUTUBE_COMMENT_COST)
+    allow_comment = remaining >= (YOUTUBE_INSERT_COST + thumb_cost + YOUTUBE_COMMENT_COST)
     reason = f"Quota OK ({uploads_today + 1}/{max_cap} today, {used}/{limit} units used)"
     return True, reason, allow_comment
 

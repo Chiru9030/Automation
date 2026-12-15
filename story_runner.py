@@ -64,6 +64,7 @@ from story_pipeline.quota_planner import (
     print_daily_monthly_budget_banner,
     record_render_stats,
     record_youtube_upload,
+    use_custom_thumbnails,
 )
 from story_pipeline.self_trainer import (
     attach_youtube_video_id,
@@ -228,13 +229,13 @@ def process_next_story(custom_topic: str | None = None, publish: bool = True) ->
                         item.get("title"),
                         item.get("description"),
                         item.get("tags", []),
-                        thumbnail_path=str(thumb_p) if thumb_p.exists() else None,
+                        thumbnail_path=str(thumb_p) if (thumb_p.exists() and use_custom_thumbnails()) else None,
                         pinned_comment=item.get("pinned_comment"),
                         allow_comment=allow_comment,
                     )
                     if not (yt_res.startswith("[QUOTA_EXCEEDED]") or yt_res.startswith("[AUTH_EXPIRED]") or yt_res.startswith("[UPLOAD_FAILED]")):
                         log_print(f"🎉 [Backlog Queue Engine] Successfully published queued Episode #{queued_ep}!")
-                        record_youtube_upload(used_thumbnail=thumb_p.exists(), used_comment=allow_comment)
+                        record_youtube_upload(used_thumbnail=(thumb_p.exists() and use_custom_thumbnails()), used_comment=allow_comment)
                         vid_m = re.search(r"Video ID:\s*([a-zA-Z0-9_-]+)", yt_res)
                         if vid_m:
                             attach_youtube_video_id(queued_ep, vid_m.group(1), topic=item.get("title", ""))
@@ -727,7 +728,7 @@ def process_next_story(custom_topic: str | None = None, publish: bool = True) ->
                 yt_title,
                 yt_desc,
                 yt_tags,
-                thumbnail_path=str(thumb_path),
+                thumbnail_path=str(thumb_path) if use_custom_thumbnails() else None,
                 pinned_comment=pinned_comm,
                 allow_comment=allow_comment,
             )
@@ -777,7 +778,7 @@ def process_next_story(custom_topic: str | None = None, publish: bool = True) ->
                     "reason": yt_res,
                 }
 
-            record_youtube_upload(used_thumbnail=Path(thumb_path).exists(), used_comment=allow_comment)
+            record_youtube_upload(used_thumbnail=(Path(thumb_path).exists() and use_custom_thumbnails()), used_comment=allow_comment)
             vid_m = re.search(r"Video ID:\s*([a-zA-Z0-9_-]+)", yt_res)
             if vid_m:
                 attach_youtube_video_id(ep_num, vid_m.group(1), topic=chapter_title, category=genre, hook_headline=hook_hl)

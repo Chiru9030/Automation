@@ -98,14 +98,18 @@ def upload_to_youtube(
             log_print(f"\n⚠️ [YouTube Upload Error] {e_upload}")
             return f"[UPLOAD_FAILED] YouTube upload error: {e_upload}"
 
-    # Set custom high-CTR thumbnail if provided
+    # Set custom high-CTR thumbnail when enabled (disabled on Shorts by default to save 50 quota units & avoid 403)
+    skip_thumbs = os.getenv("SKIP_CUSTOM_THUMBNAILS", "true").lower() in ("true", "1", "yes")
     if video_id and thumbnail_path and Path(thumbnail_path).exists():
-        try:
-            thumb_media = MediaFileUpload(str(thumbnail_path), mimetype="image/jpeg")
-            youtube.thumbnails().set(videoId=video_id, media_body=thumb_media).execute()
-            log_print(f"📸 Custom High-CTR Thumbnail applied to YouTube Short: {Path(thumbnail_path).name}")
-        except Exception as e_thumb:
-            log_print(f"Notice: Custom thumbnail set note ({e_thumb})")
+        if skip_thumbs:
+            log_print("ℹ️ Custom thumbnail upload skipped (SKIP_CUSTOM_THUMBNAILS=true; Shorts save 50 quota units & avoid HTTP 403).")
+        else:
+            try:
+                thumb_media = MediaFileUpload(str(thumbnail_path), mimetype="image/jpeg")
+                youtube.thumbnails().set(videoId=video_id, media_body=thumb_media).execute()
+                log_print(f"📸 Custom High-CTR Thumbnail applied to YouTube Short: {Path(thumbnail_path).name}")
+            except Exception as e_thumb:
+                log_print(f"Notice: Custom thumbnail set note ({e_thumb})")
 
     # Post engagement booster comment (optional 50-unit quota check)
     if video_id and allow_comment:

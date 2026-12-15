@@ -257,10 +257,13 @@ def generate_unique_viral_topic() -> dict:
             used_topics.add(entry.split("::")[1].strip())
     ep_count = history.get("episode_count", 0) + 1
 
+    from story_pipeline.news_trend_engine import _is_topic_duplicate
+
+    used_list = list(used_topics)
     # Prioritize unconsumed curated pool topics (e.g. user-requested viral formats)
     for item in VIRAL_TOPIC_POOL:
         t_name = item["topic"]
-        if t_name not in used_topics and not any(t_name.lower() in str(u).lower() for u in used_topics):
+        if not _is_topic_duplicate(t_name, used_list):
             data = dict(item)
             data["episode"] = ep_count
             log_print(f"💡 [Stage 1: Topic Engine] Selected Curated Priority Topic #{ep_count}: '{data['topic']}'")
@@ -409,7 +412,10 @@ Return JSON format ONLY:
         RUN_TRACKER.set_model_used("Topic", "Curated Viral Pool")
     except Exception as _exc:
         log_recoverable_error("story_pipeline/viral_topic_engine.py:409", _exc)
-    available = [t for t in VIRAL_TOPIC_POOL if t["topic"] not in used_topics]
+    from story_pipeline.news_trend_engine import _is_topic_duplicate
+
+    used_list = list(used_topics)
+    available = [t for t in VIRAL_TOPIC_POOL if not _is_topic_duplicate(t.get("topic", ""), used_list)]
     if not available:
         # Reset if exhausted
         available = VIRAL_TOPIC_POOL

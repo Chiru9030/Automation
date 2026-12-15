@@ -22,6 +22,8 @@ class Gen2UpgradeTests(unittest.TestCase):
         self.assertEqual(parsed["score"], 8.5)
 
     def test_quota_planner_respects_daily_cap_and_comment_budget(self) -> None:
+        import os
+        from unittest import mock
         with tempfile.TemporaryDirectory() as tmp:
             orig_file = quota_planner.QUOTA_STATE_FILE
             quota_planner.QUOTA_STATE_FILE = pathlib.Path(tmp) / "quota_state.json"
@@ -30,16 +32,27 @@ class Gen2UpgradeTests(unittest.TestCase):
                 state["youtube_daily_quota_limit"] = 10000
                 state["youtube_daily_max_uploads_cap"] = 10
                 state["youtube_uploads_today"] = 5
-                state["youtube_units_today"] = 8350  # 1,650 remaining -> enough for 6th insert+thumb without comment
+                state["youtube_units_today"] = 8350  # 1,650 remaining
                 quota_planner.save_quota_state(state)
 
-                ok, _reason, allow_comment = quota_planner.can_upload_youtube_today()
-                self.assertTrue(ok)
-                self.assertFalse(allow_comment)
+                # Default SKIP_CUSTOM_THUMBNAILS=true saves 50 units, leaving enough for pinned comment too
+                with mock.patch.dict(os.environ, {}, clear=False):
+                    os.environ.pop("SKIP_CUSTOM_THUMBNAILS", None)
+                    self.assertFalse(quota_planner.use_custom_thumbnails())
+                    ok_default, _r_def, allow_comment_default = quota_planner.can_upload_youtube_today()
+                    self.assertTrue(ok_default)
+                    self.assertTrue(allow_comment_default)
 
-                quota_planner.record_youtube_upload(used_thumbnail=True, used_comment=False)
-                ok2, _r2, _ = quota_planner.can_upload_youtube_today()
-                self.assertFalse(ok2)
+                # With custom thumbnails enabled, 1,650 remaining covers insert (1600) + thumb (50) without comment
+                with mock.patch.dict(os.environ, {"SKIP_CUSTOM_THUMBNAILS": "false"}):
+                    self.assertTrue(quota_planner.use_custom_thumbnails())
+                    ok, _reason, allow_comment = quota_planner.can_upload_youtube_today()
+                    self.assertTrue(ok)
+                    self.assertFalse(allow_comment)
+
+                    quota_planner.record_youtube_upload(used_thumbnail=True, used_comment=False)
+                    ok2, _r2, _ = quota_planner.can_upload_youtube_today()
+                    self.assertFalse(ok2)
             finally:
                 quota_planner.QUOTA_STATE_FILE = orig_file
 
@@ -188,6 +201,13 @@ class Gen2UpgradeTests(unittest.TestCase):
         used = ["NASA Parker Probe Flies Inside Sun Outer Corona"]
         self.assertTrue(_is_topic_duplicate("How NASA Parker Probe Touched Sun Outer Corona", used))
         self.assertFalse(_is_topic_duplicate("Why Deep Ocean Trenches Glow Green", used))
+        self.assertFalse(_is_topic_duplicate("NASA's Geminid meteors burn up at 122,000 km/h", used))
+
+        # Real production paraphrases (Voyager 1 Ep #81 vs #82 and Geminid meteors)
+        used_voyager = ["NASA fixed a 15-billion-mile probe by turning it off"]
+        self.assertTrue(_is_topic_duplicate("How NASA Fixed Voyager 1 From 15 Billion Miles Away", used_voyager))
+        used_meteors = ["How Geminid meteors burn up in Earth's atmosphere"]
+        self.assertTrue(_is_topic_duplicate("NASA's Geminid meteors burn up at 122,000 km/h", used_meteors))
 
     def test_backlog_artifact_restore_downloads_missing_files(self) -> None:
         from unittest.mock import patch
@@ -526,9 +546,9 @@ class Gen2UpgradeTests(unittest.TestCase):
         self.assertGreater(words[-1]["end_sec"], words[0]["start_sec"])
 
         wf_txt = (root / ".github" / "workflows" / "story_pipeline.yml").read_text(encoding="utf-8")
-        self.assertIn("cron: '17 15 * * *'", wf_txt)
-        self.assertIn("cron: '23 2 * * *'", wf_txt)
+        self.assertIn("cron: '17 2,10,18 * * *'", wf_txt)
         self.assertNotIn("cron: '0 15 * * *'", wf_txt)
+        self.assertIn('SKIP_CUSTOM_THUMBNAILS: "true"', wf_txt)
         self.assertIn("~/.cache/kokoro", wf_txt)
         self.assertIn("CF_API_TOKEN", wf_txt)
         runner_txt = (root / "story_runner.py").read_text(encoding="utf-8")
@@ -1009,6 +1029,195 @@ class Gen2UpgradeTests(unittest.TestCase):
             out = vse.generate_viral_script({"topic": "6,000 New Objects", "episode": 78})
         self.assertEqual(len(seen_validators), 1)
         self.assertIn("6,000", out["beats"][0]["narration"])
+
+    def test_depth3d_self_boost_and_wikimedia_429_cooldown_and_zerogpu_rotation(self) -> None:
+        import time
+        import urllib.error
+        from unittest import mock
+        from story_pipeline import text_to_video_engine as t2v
+
+        orig_wiki_circuit = t2v._CIRCUIT["wikimedia_video"]
+        orig_cooldown = t2v._WIKIMEDIA_COOLDOWN_UNTIL
+        orig_dead = set(t2v._DEAD_ZEROGPU_SPACES)
+        orig_rot = t2v._ZEROGPU_ROTATION_IDX
+        orig_tags = dict(t2v._SCENE_ENGINE_TAGS)
+        try:
+            # 1) Multi-space ZeroGPU rotation skips dead spaces & round-robins live spaces
+            t2v._DEAD_ZEROGPU_SPACES.clear()
+            t2v._DEAD_ZEROGPU_SPACES.add("Lightricks/ltx-video-distilled")
+            t2v._ZEROGPU_ROTATION_IDX = 0
+            pool = [
+                ("Lightricks/ltx-video-distilled", "ltx_i2v"),
+                ("SpaceA/Wan22", "wan22_i2v"),
+                ("SpaceB/LTXBackup", "ltx_backup"),
+            ]
+            first_order = [s[0] for s in t2v._ordered_zerogpu_spaces(pool)]
+            second_order = [s[0] for s in t2v._ordered_zerogpu_spaces(pool)]
+            self.assertEqual(first_order, ["SpaceA/Wan22", "SpaceB/LTXBackup"])
+            self.assertEqual(second_order, ["SpaceB/LTXBackup", "SpaceA/Wan22"])
+
+            # 2) Wikimedia HTTP 429 trips per-run circuit & cooldown so subsequent scenes don't re-hit API
+            with tempfile.TemporaryDirectory() as tmp:
+                tmp_path = pathlib.Path(tmp)
+                t2v._CIRCUIT["wikimedia_video"] = True
+                t2v._WIKIMEDIA_COOLDOWN_UNTIL = 0.0
+                err_429 = urllib.error.HTTPError("https://commons.wikimedia.org", 429, "Too Many Requests", {}, None)
+                scene = {"beat_number": 2, "search_query": "apollo Saturn launch", "narration": "Saturn V launch"}
+                with mock.patch("urllib.request.urlopen", side_effect=err_429) as m_open:
+                    self.assertFalse(t2v._try_wikimedia_video(scene, 4.0, tmp_path / "w1.mp4"))
+                    self.assertFalse(t2v._try_wikimedia_video(scene, 4.0, tmp_path / "w2.mp4"))
+                self.assertEqual(m_open.call_count, 1)
+                self.assertFalse(t2v._CIRCUIT["wikimedia_video"])
+                self.assertGreater(t2v._WIKIMEDIA_COOLDOWN_UNTIL, time.time())
+
+                # 3) Depth-3D self-boosts to 1.75x on <3.5 motion diff and falls back to 2.5D parallax if still flat
+                img_path = tmp_path / "scene_02.jpg"
+                img_path.write_bytes(b"fakejpeg")
+                out_clip = tmp_path / "scene_02.mp4"
+                boost_calls: list[float] = []
+
+                def _fake_depth3d(sc, fb, out_p, dur, motion_boost=1.0):
+                    boost_calls.append(motion_boost)
+                    out_p.write_bytes(b"mp4bytes")
+                    return True
+
+                with mock.patch.object(t2v, "_try_nasa_video", return_value=False), \
+                     mock.patch.object(t2v, "_try_wikimedia_video", return_value=False), \
+                     mock.patch.object(t2v, "_try_archive_video", return_value=False), \
+                     mock.patch.object(t2v, "_synthesize_depth_3d_parallax", side_effect=_fake_depth3d), \
+                     mock.patch.object(t2v, "_verify_ai_motion", side_effect=[False, True]):
+                    clip_p, kind = t2v.generate_scene_video(
+                        {"beat_number": 2, "visual_prompt": "deep cosmos"},
+                        out_clip,
+                        img_path=img_path,
+                        prefer_ai_video=False,
+                    )
+                self.assertEqual(clip_p, out_clip)
+                self.assertEqual(kind, "parallax")
+                self.assertEqual(boost_calls, [1.0, 1.75])
+                self.assertEqual(t2v._SCENE_ENGINE_TAGS[2], "Depth-3D Boosted")
+
+                boost_calls.clear()
+                with mock.patch.object(t2v, "_try_nasa_video", return_value=False), \
+                     mock.patch.object(t2v, "_try_wikimedia_video", return_value=False), \
+                     mock.patch.object(t2v, "_try_archive_video", return_value=False), \
+                     mock.patch.object(t2v, "_synthesize_depth_3d_parallax", side_effect=_fake_depth3d), \
+                     mock.patch.object(t2v, "_verify_ai_motion", side_effect=[False, False]), \
+                     mock.patch.object(t2v, "_synthesize_parallax", return_value=out_clip) as m_25d:
+                    clip_p2, kind2 = t2v.generate_scene_video(
+                        {"beat_number": 3, "visual_prompt": "deep cosmos"},
+                        out_clip,
+                        img_path=img_path,
+                        prefer_ai_video=False,
+                    )
+                self.assertEqual(kind2, "parallax")
+                self.assertEqual(boost_calls, [1.0, 1.75])
+                m_25d.assert_called_once()
+                self.assertEqual(t2v._SCENE_ENGINE_TAGS[3], "2.5D Parallax")
+        finally:
+            t2v._CIRCUIT["wikimedia_video"] = orig_wiki_circuit
+            t2v._WIKIMEDIA_COOLDOWN_UNTIL = orig_cooldown
+            t2v._DEAD_ZEROGPU_SPACES.clear()
+            t2v._DEAD_ZEROGPU_SPACES.update(orig_dead)
+            t2v._ZEROGPU_ROTATION_IDX = orig_rot
+            t2v._SCENE_ENGINE_TAGS.clear()
+            t2v._SCENE_ENGINE_TAGS.update(orig_tags)
+
+    def test_llm_router_promotes_nvidia_nim_primary_with_gemini_and_groq_fallbacks(self) -> None:
+        from unittest import mock
+        from story_pipeline import llm_router
+
+        env = {
+            "NVIDIA_API_KEY": "nvapi-test",
+            "GEMINI_API_KEY": "gem-test",
+            "GROQ_API_KEY": "gsk-test",
+            "XAI_API_KEY": "",
+            "KIMI_API_KEY": "",
+            "MOONSHOT_API_KEY": "",
+            "OPENROUTER_API_KEY": "",
+        }
+        with mock.patch.dict("os.environ", env, clear=False):
+            for role in ("topic", "script", "audit", "script_retry", "general"):
+                candidates = llm_router._build_provider_candidates(role)
+                labels = [c[0] for c in candidates]
+                self.assertEqual(labels[0], "NVIDIA NIM (nvidia/nemotron-3.5-super-vl-120b-a12b)", msg=f"role={role}")
+                self.assertTrue(any(lbl.startswith("Gemini (") for lbl in labels), msg=f"role={role}")
+                self.assertTrue(any(lbl.startswith("Groq (") for lbl in labels), msg=f"role={role}")
+
+    def test_skip_custom_thumbnails_avoids_thumbnails_set_api(self) -> None:
+        import importlib
+        import os
+        import sys
+        import types
+        from unittest import mock
+
+        google_mod = types.ModuleType("google")
+        oauth2_mod = types.ModuleType("google.oauth2")
+        creds_mod = types.ModuleType("google.oauth2.credentials")
+        creds_instance = mock.MagicMock(valid=True, expired=False)
+        creds_cls = mock.MagicMock()
+        creds_cls.from_authorized_user_file.return_value = creds_instance
+        creds_mod.Credentials = creds_cls
+
+        gapi_mod = types.ModuleType("googleapiclient")
+        disc_mod = types.ModuleType("googleapiclient.discovery")
+        http_mod = types.ModuleType("googleapiclient.http")
+        fake_youtube = mock.MagicMock()
+        fake_youtube.videos.return_value.insert.return_value.execute.return_value = {"id": "yt_short_123"}
+        disc_mod.build = mock.MagicMock(return_value=fake_youtube)
+        http_mod.MediaFileUpload = mock.MagicMock()
+
+        insta_mod = types.ModuleType("instagrapi")
+        insta_mod.Client = mock.MagicMock()
+
+        prev_main = sys.modules.get("main")
+        stub_modules = {
+            "google": google_mod,
+            "google.oauth2": oauth2_mod,
+            "google.oauth2.credentials": creds_mod,
+            "googleapiclient": gapi_mod,
+            "googleapiclient.discovery": disc_mod,
+            "googleapiclient.http": http_mod,
+            "instagrapi": insta_mod,
+        }
+        try:
+            with mock.patch.dict(sys.modules, stub_modules):
+                sys.modules.pop("main", None)
+                main_mod = importlib.import_module("main")
+                with tempfile.TemporaryDirectory() as tmp:
+                    tmp_path = pathlib.Path(tmp)
+                    (tmp_path / "youtube_tokens.json").write_text('{"token": "ok"}', encoding="utf-8")
+                    vid = tmp_path / "short.mp4"
+                    vid.write_bytes(b"mp4")
+                    thumb = tmp_path / "thumb.jpg"
+                    thumb.write_bytes(b"jpg")
+
+                    orig_base = main_mod.BASE_DIR
+                    main_mod.BASE_DIR = tmp_path
+                    try:
+                        # Default SKIP_CUSTOM_THUMBNAILS=true skips youtube.thumbnails().set
+                        with mock.patch.dict(os.environ, {}, clear=False):
+                            os.environ.pop("SKIP_CUSTOM_THUMBNAILS", None)
+                            vid_id = main_mod.upload_to_youtube(
+                                str(vid), "Title", "Desc", ["space"], thumbnail_path=str(thumb), allow_comment=False
+                            )
+                        self.assertIn("yt_short_123", vid_id)
+                        fake_youtube.thumbnails.return_value.set.assert_not_called()
+
+                        # Explicit SKIP_CUSTOM_THUMBNAILS=false uploads custom thumbnail
+                        with mock.patch.dict(os.environ, {"SKIP_CUSTOM_THUMBNAILS": "false"}):
+                            vid_id2 = main_mod.upload_to_youtube(
+                                str(vid), "Title", "Desc", ["space"], thumbnail_path=str(thumb), allow_comment=False
+                            )
+                        self.assertIn("yt_short_123", vid_id2)
+                        fake_youtube.thumbnails.return_value.set.assert_called_once()
+                    finally:
+                        main_mod.BASE_DIR = orig_base
+        finally:
+            if prev_main is None:
+                sys.modules.pop("main", None)
+            else:
+                sys.modules["main"] = prev_main
 
 
 if __name__ == "__main__":

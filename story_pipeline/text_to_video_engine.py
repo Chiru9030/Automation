@@ -90,6 +90,9 @@ _CIRCUIT = {
 # Track per-episode scene video engine labels, URLs & failures for concise RUN_TRACKER reporting
 _SCENE_ENGINE_TAGS: dict[int, str] = {}
 _USED_BROLL_URLS: set[str] = set()
+_DEAD_ZEROGPU_SPACES: set[str] = set()
+_ZEROGPU_ROTATION_IDX: int = 0
+_WIKIMEDIA_COOLDOWN_UNTIL: float = 0.0
 _VIDEO_FAIL_COUNT: int = 0
 
 # Track Hugging Face ZeroGPU buckets separately so anon IP pool & HF_TOKEN pool fail over cleanly
@@ -488,6 +491,17 @@ def _iter_hf_tokens() -> list[tuple[str, Optional[str]]]:
     return pools
 
 
+def _ordered_zerogpu_spaces(spaces: list[tuple[str, str]]) -> list[tuple[str, str]]:
+    """Rotates ZeroGPU spaces round-robin across attempts and filters out dead/paused spaces."""
+    global _ZEROGPU_ROTATION_IDX
+    live = [s for s in spaces if s[0] not in _DEAD_ZEROGPU_SPACES]
+    if not live:
+        return []
+    offset = _ZEROGPU_ROTATION_IDX % len(live)
+    _ZEROGPU_ROTATION_IDX += 1
+    return live[offset:] + live[:offset]
+
+
 def _try_ltx_gradio(
     prompt: str,
     img_path: Optional[Path],
@@ -496,7 +510,7 @@ def _try_ltx_gradio(
     space_id: str = "Lightricks/ltx-video-distilled",
     circuit_key: str = "ltx_i2v",
 ) -> bool:
-    if not _CIRCUIT.get(circuit_key, True):
+    if not _CIRCUIT.get(circuit_key, True) or space_id in _DEAD_ZEROGPU_SPACES:
         return False
 
     from gradio_client import Client, handle_file
@@ -544,8 +558,9 @@ def _try_ltx_gradio(
                 except Exception as _t_exc:
                     log_recoverable_error("text_to_video_engine.tracker", _t_exc)
                 continue
-            if any(k in err for k in ("401", "403", "paused", "runtime_error", "runtimeerror")):
+            if any(k in err for k in ("401", "403", "404", "paused", "runtime_error", "runtimeerror", "not found")):
                 _CIRCUIT[circuit_key] = False
+                _DEAD_ZEROGPU_SPACES.add(space_id)
                 break
     return False
 
@@ -572,14 +587,17 @@ def _try_wan22_i2v_gradio(prompt: str, img_path: Optional[Path], target_duration
     import base64
     from gradio_client import Client, handle_file
 
-    # Keep steps=4 and duration=2.5s (~30-38s GPU per call -> fits 5 scenes cleanly inside free ZeroGPU bucket)
-    spaces = [
+    # Rotate live Wan 2.2 Spaces across runs/attempts so no single space bottlenecks
+    base_spaces = [
         ("prashant-AI-ML/Wan-2.2-pro-Superb", "superb"),
         ("Saravutw/WAN2.2_I2V_LIGHTNING_4-8step_custom", "saravutw"),
         ("Upsampler/wan-2-2-14b-image-to-video", "upsampler"),
         ("preSalesAIAutomation/imagetovideo", "presales"),
         ("prithivMLmods/Wan2.2-Fast", "b64"),
     ]
+    spaces = _ordered_zerogpu_spaces(base_spaces)
+    if not spaces:
+        return False
     img_b64_uri: Optional[str] = None
     tokens = _iter_hf_tokens()
     if not tokens:
@@ -589,6 +607,8 @@ def _try_wan22_i2v_gradio(prompt: str, img_path: Optional[Path], target_duration
         if not _ZEROGPU_POOL.get(bucket, True):
             continue
         for space_id, kind in spaces:
+            if space_id in _DEAD_ZEROGPU_SPACES:
+                continue
             try:
                 log_print(f"  🎬 [VideoEngine] Trying Wan 2.2 14B I2V ({space_id}, {bucket})...")
                 client = Client(space_id, token=tok, verbose=False)
@@ -650,6 +670,8 @@ def _try_wan22_i2v_gradio(prompt: str, img_path: Optional[Path], target_duration
                     except Exception as _t_exc:
                         log_recoverable_error("text_to_video_engine.tracker", _t_exc)
                     break
+                if any(k in err_low for k in ("404", "paused", "runtime_error", "runtimeerror", "not found", "build error")):
+                    _DEAD_ZEROGPU_SPACES.add(space_id)
     return False
 
 
@@ -910,8 +932,9 @@ def _is_clean_broll_title(title_low: str) -> bool:
 
 
 def _try_wikimedia_video(scene: dict, target_duration: float, output_path: Path) -> bool:
-    """Zero-key Wikimedia Commons public-domain HD B-roll search (strictly no talking-head TV clips)."""
-    if not _CIRCUIT["wikimedia_video"]:
+    """Zero-key Wikimedia Commons public-domain HD B-roll search (with per-run 429 cooldown)."""
+    global _WIKIMEDIA_COOLDOWN_UNTIL
+    if not _CIRCUIT["wikimedia_video"] or time.time() < _WIKIMEDIA_COOLDOWN_UNTIL:
         return False
     variants = _extract_broll_query_variants(scene)
     if not variants:
@@ -960,7 +983,18 @@ def _try_wikimedia_video(scene: dict, target_duration: float, output_path: Path)
                 finally:
                     tmp.unlink(missing_ok=True)
     except Exception as exc:
-        log_recoverable_error("text_to_video_engine.wikimedia_video", exc)
+        err_low = str(exc).lower()
+        if "429" in err_low or "too many requests" in err_low:
+            _CIRCUIT["wikimedia_video"] = False
+            _WIKIMEDIA_COOLDOWN_UNTIL = time.time() + 900.0
+            log_print("  ℹ️ [VideoEngine] Wikimedia Commons hit 429 — enabling per-run cooldown for remaining scenes.")
+            try:
+                from story_pipeline.telegram_notifier import RUN_TRACKER
+                RUN_TRACKER.record_model_failure("Wikimedia Video", "Rate/Quota limit (429)")
+            except Exception as _t_exc:
+                log_recoverable_error("text_to_video_engine.wikimedia_tracker", _t_exc)
+        else:
+            log_recoverable_error("text_to_video_engine.wikimedia_video", exc)
     return False
 
 
@@ -1118,7 +1152,13 @@ def _compute_depth_map(img_path: Path, size: tuple[int, int]):
         return None
 
 
-def _synthesize_depth_3d_parallax(scene: dict, img_path: Path, output_path: Path, duration: float) -> bool:
+def _synthesize_depth_3d_parallax(
+    scene: dict,
+    img_path: Path,
+    output_path: Path,
+    duration: float,
+    motion_boost: float = 1.0,
+) -> bool:
     """Renders halo-free 3D depth-warped parallax + shallow DoF bokeh using Depth-Anything-V2."""
     work_w, work_h = 720, 1280
     depth_data = _compute_depth_map(img_path, (work_w, work_h))
@@ -1131,6 +1171,7 @@ def _synthesize_depth_3d_parallax(scene: dict, img_path: Path, output_path: Path
         import torch
         import torch.nn.functional as F
 
+        boost = max(1.0, float(motion_boost))
         rgb, d_norm = depth_data
         # Subtle lens bokeh pre-blend on far background only (foreground subject stays sharp)
         sharp_np = np.asarray(rgb, dtype=np.float32)
@@ -1168,32 +1209,33 @@ def _synthesize_depth_3d_parallax(scene: dict, img_path: Path, output_path: Path
             for start in range(0, total_frames, chunk):
                 ps = torch.from_numpy(p_all[start : start + chunk]).view(-1, 1, 1)
                 b = ps.shape[0]
-                depth_factor = 0.20 + 0.80 * d_t
+                depth_factor = 0.25 + 0.75 * d_t
+                # Monotonic endpoint sweep (cos(pi*ps) / ps-0.5) guarantees strong frame-to-frame motion delta even on dark images
                 if beat == 1:
-                    zoom = 1.04 + 0.07 * ps + 0.045 * ps * d_t
-                    pan_x = 0.024 * torch.sin(torch.pi * ps) * depth_factor
-                    pan_y = -0.012 * torch.cos(torch.pi * ps) * depth_factor
+                    zoom = 1.04 + (0.095 * boost) * ps + (0.050 * boost) * ps * d_t
+                    pan_x = (0.032 * boost) * torch.cos(torch.pi * ps) * depth_factor
+                    pan_y = -(0.016 * boost) * torch.cos(torch.pi * ps) * depth_factor
                 elif beat == 2:
-                    zoom = 1.12 - 0.07 * ps + 0.040 * (1.0 - ps) * d_t
-                    pan_x = -0.024 * torch.sin(torch.pi * ps) * depth_factor
-                    pan_y = 0.012 * torch.sin(torch.pi * ps) * depth_factor
+                    zoom = 1.16 - (0.095 * boost) * ps + (0.045 * boost) * (1.0 - ps) * d_t
+                    pan_x = -(0.032 * boost) * (ps - 0.5) * depth_factor
+                    pan_y = (0.018 * boost) * torch.cos(torch.pi * ps) * depth_factor
                 elif beat == 3:
-                    zoom = 1.05 + 0.07 * ps + 0.045 * ps * d_t
-                    pan_x = 0.016 * torch.cos(torch.pi * ps) * depth_factor
-                    pan_y = -0.024 * (ps - 0.5) * depth_factor
+                    zoom = 1.05 + (0.095 * boost) * ps + (0.050 * boost) * ps * d_t
+                    pan_x = (0.024 * boost) * torch.cos(torch.pi * ps) * depth_factor
+                    pan_y = -(0.030 * boost) * (ps - 0.5) * depth_factor
                 elif beat == 4:
-                    zoom = 1.06 + 0.08 * ps + 0.050 * ps * d_t
-                    pan_x = -0.022 * (ps - 0.5) * depth_factor
-                    pan_y = 0.016 * (ps - 0.5) * depth_factor
+                    zoom = 1.05 + (0.105 * boost) * ps + (0.055 * boost) * ps * d_t
+                    pan_x = -(0.032 * boost) * (ps - 0.5) * depth_factor
+                    pan_y = (0.022 * boost) * (ps - 0.5) * depth_factor
                 else:
-                    zoom = 1.13 - 0.08 * ps + 0.040 * (1.0 - ps) * d_t
-                    pan_x = 0.020 * torch.sin(torch.pi * ps) * depth_factor
-                    pan_y = -0.010 * torch.sin(torch.pi * ps) * depth_factor
+                    zoom = 1.17 - (0.105 * boost) * ps + (0.050 * boost) * (1.0 - ps) * d_t
+                    pan_x = (0.032 * boost) * (ps - 0.5) * depth_factor
+                    pan_y = -(0.020 * boost) * torch.cos(torch.pi * ps) * depth_factor
 
                 # Subtle organic handheld sinusoidal drift (eliminates robotic linear pan)
                 t_sec = ps * float(duration)
-                drift_x = 0.0045 * torch.sin(2.0 * torch.pi * 0.72 * t_sec + float(beat))
-                drift_y = 0.0035 * torch.cos(2.0 * torch.pi * 1.13 * t_sec + float(beat) * 0.7)
+                drift_x = (0.005 * boost) * torch.sin(2.0 * torch.pi * 0.72 * t_sec + float(beat))
+                drift_y = (0.004 * boost) * torch.cos(2.0 * torch.pi * 1.13 * t_sec + float(beat) * 0.7)
                 gx = xs / zoom + pan_x + drift_x
                 gy = ys / zoom + pan_y + drift_y
                 grid = torch.stack([gx, gy], dim=-1)
@@ -1330,16 +1372,18 @@ def generate_scene_video(
                 _SCENE_ENGINE_TAGS[beat] = "NVIDIA Cosmos"
                 return output_path, "t2v"
         else:
-            # For consistent Image-to-Video, run Wan 2.2 14B first (zero hallucination fidelity) then LTX-Video I2V
+            # Multi-space ZeroGPU rotation across Wan 2.2 + LTX-Video I2V Spaces
+            ltx_i2v_spaces = _ordered_zerogpu_spaces([
+                ("Lightricks/ltx-video-distilled", "ltx_i2v"),
+                ("DeepRat/LTX-Video-ZeroGPU-Optimized", "ltx_backup"),
+            ])
             if _try_wan22_i2v_gradio(prompt, img_path, target_duration, output_path):
                 _SCENE_ENGINE_TAGS[beat] = "Wan 2.2 I2V"
                 return output_path, "i2v"
-            if _try_ltx_gradio(prompt, img_path, target_duration, output_path, "Lightricks/ltx-video-distilled", "ltx_i2v"):
-                _SCENE_ENGINE_TAGS[beat] = "LTX-Video I2V"
-                return output_path, "i2v"
-            if _try_ltx_gradio(prompt, img_path, target_duration, output_path, "DeepRat/LTX-Video-ZeroGPU-Optimized", "ltx_backup"):
-                _SCENE_ENGINE_TAGS[beat] = "LTX-ZeroGPU"
-                return output_path, "i2v"
+            for ltx_sp, ltx_key in ltx_i2v_spaces:
+                if _try_ltx_gradio(prompt, img_path, target_duration, output_path, ltx_sp, ltx_key):
+                    _SCENE_ENGINE_TAGS[beat] = "LTX-Video I2V"
+                    return output_path, "i2v"
 
     if _try_nasa_video(scene, target_duration, output_path):
         _SCENE_ENGINE_TAGS[beat] = "NASA Public Video"
@@ -1368,9 +1412,14 @@ def generate_scene_video(
         raise RuntimeError(f"Scene {beat}: Cloud T2V failed and no fallback image exists at {fb_img}.")
 
     log_print(f"  ⚡ [VideoEngine] Synthesizing Depth-Anything 3D / parallax motion ({target_duration:.2f}s)...")
-    if _synthesize_depth_3d_parallax(scene, fb_img, output_path, target_duration):
-        _SCENE_ENGINE_TAGS[beat] = "Depth-3D Parallax"
-        return output_path, "parallax"
+    if _synthesize_depth_3d_parallax(scene, fb_img, output_path, target_duration, motion_boost=1.0):
+        if _verify_ai_motion(output_path, min_diff=3.5):
+            _SCENE_ENGINE_TAGS[beat] = "Depth-3D Parallax"
+            return output_path, "parallax"
+        log_print(f"  ⚠️ [VideoEngine] Scene {beat} Depth-3D motion below 3.5 — self-boosting parallax amplitude (1.75x)...")
+        if _synthesize_depth_3d_parallax(scene, fb_img, output_path, target_duration, motion_boost=1.75) and _verify_ai_motion(output_path, min_diff=3.5):
+            _SCENE_ENGINE_TAGS[beat] = "Depth-3D Boosted"
+            return output_path, "parallax"
     _synthesize_parallax(scene, fb_img, output_path, target_duration)
     _SCENE_ENGINE_TAGS[beat] = "2.5D Parallax"
     return output_path, "parallax"
