@@ -21,7 +21,52 @@ VIDEO_APP_DIR = BASE_DIR / "video-app"
 PUBLIC_DIR = VIDEO_APP_DIR / "public"
 OUTPUT_DIR = VIDEO_APP_DIR / "out"
 
-CINEMA_GRADE_FILTER = "eq=contrast=1.08:saturation=1.12,noise=alls=6:allf=t+u,vignette=PI/5"
+CINEMA_GRADE_FILTER = (
+    "scale=1080:1920:flags=lanczos,"
+    "unsharp=5:5:0.65:5:5:0.0,"
+    "eq=contrast=1.08:saturation=1.12,"
+    "noise=alls=2:allf=t+u,"
+    "vignette=PI/5"
+)
+_YOUTUBE_MASTER_BASE_VIDEO_FLAGS = [
+    "-c:v", "libx264",
+    "-profile:v", "high",
+    "-level", "4.0",
+    "-pix_fmt", "yuv420p",
+    "-g", "15",
+    "-colorspace", "bt709",
+    "-color_primaries", "bt709",
+    "-color_trc", "bt709",
+    "-movflags", "+faststart",
+]
+YOUTUBE_MASTER_VIDEO_FLAGS = [*_YOUTUBE_MASTER_BASE_VIDEO_FLAGS, "-crf", "17", "-preset", "medium"]
+YOUTUBE_MASTER_AUDIO_FLAGS = ["-c:a", "aac", "-b:a", "384k", "-ar", "48000"]
+
+
+def _build_final_mux_cmd(
+    visuals_only: Path,
+    audio_inputs: list[str],
+    filter_complex: str,
+    render_sec: float,
+    out_mp4: Path,
+    preset: str = "medium",
+    crf: str = "17",
+) -> list[str]:
+    """Builds the YouTube-spec H.264 BT.709 High Profile + 384k AAC final mux command."""
+    return [
+        "ffmpeg", "-y",
+        "-i", str(visuals_only),
+        *audio_inputs,
+        "-filter_complex", filter_complex,
+        "-map", "[vout]",
+        "-map", "[aout]",
+        *_YOUTUBE_MASTER_BASE_VIDEO_FLAGS,
+        "-crf", crf,
+        "-preset", preset,
+        *YOUTUBE_MASTER_AUDIO_FLAGS,
+        "-t", f"{render_sec:.2f}",
+        str(out_mp4),
+    ]
 SCENE_TRANSITION_SEC = 0.0  # Crisp hard cuts synced to SFX so detailed FLUX frames never bleed during dissolves
 
 
@@ -212,7 +257,7 @@ def render_fast_story_video(script_data: dict, out_mp4: Path) -> Path:
                             "ffmpeg", "-y", "-i", str(pre_generated),
                             "-vf", f"setpts={pts_scale:.4f}*PTS,fps=30,format=yuv420p",
                             "-t", f"{target_dur:.3f}",
-                            "-c:v", "libx264", "-preset", "ultrafast", "-crf", "20", "-an",
+                            "-c:v", "libx264", "-preset", "ultrafast", "-crf", "16", "-an",
                             str(clip_p),
                         ],
                         check=True, capture_output=True, timeout=45,
@@ -244,7 +289,7 @@ def render_fast_story_video(script_data: dict, out_mp4: Path) -> Path:
         "-map", "[outv]",
         "-c:v", "libx264",
         "-preset", "ultrafast",
-        "-crf", "20",
+        "-crf", "16",
         "-pix_fmt", "yuv420p",
         str(visuals_only),
     ]
@@ -261,7 +306,7 @@ def render_fast_story_video(script_data: dict, out_mp4: Path) -> Path:
             "-f", "concat", "-safe", "0",
             "-i", str(concat_list),
             "-vf", CINEMA_GRADE_FILTER,
-            "-c:v", "libx264", "-preset", "ultrafast", "-crf", "20", "-pix_fmt", "yuv420p",
+            "-c:v", "libx264", "-preset", "ultrafast", "-crf", "16", "-pix_fmt", "yuv420p",
             str(visuals_only),
         ]
         subprocess.run(cmd_concat, check=True, capture_output=True)
@@ -448,51 +493,22 @@ def render_fast_story_video(script_data: dict, out_mp4: Path) -> Path:
     audio_filter_graph = ";".join(filter_inputs)
 
     # Step 5: Final Composite (Visuals + Subtitles with bundled Anton font + Audio)
-    log_print("  🚀 Compositing final 1080x1920 video with libass Anton subtitles & broadcast audio mix...")
-    encoder = "h264_videotoolbox" if os.uname().sysname == "Darwin" else "libx264"
-    extra_enc = ["-b:v", "6M"] if encoder == "h264_videotoolbox" else ["-preset", "veryfast", "-crf", "24"]
-
+    log_print("  🚀 Compositing final 1080x1920 YouTube-spec master (H.264 High@4.0 CRF 17 BT.709 + 384k AAC)...")
     escaped_ass = str(ass_path.resolve()).replace(":", "\\:")
     escaped_fonts = str((PUBLIC_DIR / "fonts").resolve()).replace(":", "\\:")
+    final_filter = f"[0:v]tpad=stop_mode=clone:stop_duration=0.15,ass=filename='{escaped_ass}':fontsdir='{escaped_fonts}'[vout];{audio_filter_graph}"
 
-    cmd_final = [
-        "ffmpeg", "-y",
-        "-i", str(visuals_only),
-        *audio_inputs,
-        "-filter_complex", f"[0:v]tpad=stop_mode=clone:stop_duration=0.15,ass=filename='{escaped_ass}':fontsdir='{escaped_fonts}'[vout];{audio_filter_graph}",
-        "-map", "[vout]",
-        "-map", "[aout]",
-        "-c:v", encoder,
-        *extra_enc,
-        "-c:a", "aac",
-        "-b:a", "256k",
-        "-ar", "48000",
-        "-t", f"{render_sec:.2f}",
-        "-pix_fmt", "yuv420p",
-        str(out_mp4),
-    ]
+    cmd_final = _build_final_mux_cmd(
+        visuals_only, audio_inputs, final_filter, render_sec, out_mp4, preset="medium", crf="17"
+    )
 
     try:
         subprocess.run(cmd_final, check=True, capture_output=True)
     except subprocess.CalledProcessError:
-        log_print("⚠️ Notice: Switching final composite to libx264 ultrafast...")
-        cmd_fallback = [
-            "ffmpeg", "-y",
-            "-i", str(visuals_only),
-            *audio_inputs,
-            "-filter_complex", f"[0:v]tpad=stop_mode=clone:stop_duration=0.15,ass=filename='{escaped_ass}':fontsdir='{escaped_fonts}'[vout];{audio_filter_graph}",
-            "-map", "[vout]",
-            "-map", "[aout]",
-            "-c:v", "libx264",
-            "-preset", "veryfast",
-            "-crf", "24",
-            "-c:a", "aac",
-            "-b:a", "256k",
-            "-ar", "48000",
-            "-t", f"{render_sec:.2f}",
-            "-pix_fmt", "yuv420p",
-            str(out_mp4),
-        ]
+        log_print("⚠️ Notice: Switching final composite to libx264 veryfast fallback...")
+        cmd_fallback = _build_final_mux_cmd(
+            visuals_only, audio_inputs, final_filter, render_sec, out_mp4, preset="veryfast", crf="18"
+        )
         subprocess.run(cmd_fallback, check=True, capture_output=True)
 
     # Clean up temp clips (preserve ass_path for Gate 5 audit verification)

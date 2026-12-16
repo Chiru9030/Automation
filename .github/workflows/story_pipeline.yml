@@ -2,9 +2,8 @@ name: Autonomous Daily Story Video Pipeline
 
 on:
   schedule:
-    # 3 spaced off-:00 Shorts/day (8h impression window, safely under 10,000 CF FLUX neurons/day):
-    # 02:17 UTC (~07:47 AM IST), 10:17 UTC (~03:47 PM IST), 18:17 UTC (~11:47 PM IST).
-    - cron: '17 2,10,18 * * *'
+    # Single daily fallback cron (23:53 UTC / 05:23 IST). Primary 3-4/day triggers live in cloudflare_cron/.
+    - cron: '53 23 * * *'
   workflow_dispatch:
     inputs:
       custom_topic:

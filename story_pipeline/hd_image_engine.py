@@ -277,7 +277,7 @@ def generate_cloudflare_flux_hd(
         from io import BytesIO
         enriched = enrich_prompt(prompt, style_hint=style_hint)
         endpoint = f"https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/run/@cf/black-forest-labs/flux-1-schnell"
-        payload = json.dumps({"prompt": enriched[:480], "steps": 4}).encode("utf-8")
+        payload = json.dumps({"prompt": enriched[:480], "steps": 6}).encode("utf-8")
         req = urllib.request.Request(
             endpoint,
             data=payload,

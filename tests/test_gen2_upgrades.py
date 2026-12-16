@@ -546,8 +546,9 @@ class Gen2UpgradeTests(unittest.TestCase):
         self.assertGreater(words[-1]["end_sec"], words[0]["start_sec"])
 
         wf_txt = (root / ".github" / "workflows" / "story_pipeline.yml").read_text(encoding="utf-8")
-        self.assertIn("cron: '17 2,10,18 * * *'", wf_txt)
+        self.assertIn("cron: '53 23 * * *'", wf_txt)
         self.assertNotIn("cron: '0 15 * * *'", wf_txt)
+        self.assertNotIn("cron: '17 2,10,18 * * *'", wf_txt)
         self.assertIn('SKIP_CUSTOM_THUMBNAILS: "true"', wf_txt)
         self.assertIn("~/.cache/kokoro", wf_txt)
         self.assertIn("CF_API_TOKEN", wf_txt)
@@ -1218,6 +1219,189 @@ class Gen2UpgradeTests(unittest.TestCase):
                 sys.modules.pop("main", None)
             else:
                 sys.modules["main"] = prev_main
+
+    def test_youtube_master_encoding_clarity_filters_and_flux_steps(self) -> None:
+        from io import BytesIO
+        import os
+        from unittest import mock
+        from PIL import Image
+        from story_pipeline import fast_video_engine as fve
+        from story_pipeline import hd_image_engine as hde
+
+        self.assertIn("scale=1080:1920:flags=lanczos", fve.CINEMA_GRADE_FILTER)
+        self.assertIn("unsharp=5:5:0.65:5:5:0.0", fve.CINEMA_GRADE_FILTER)
+        self.assertIn("noise=alls=2:allf=t+u", fve.CINEMA_GRADE_FILTER)
+        self.assertNotIn("noise=alls=6", fve.CINEMA_GRADE_FILTER)
+
+        cmd = fve._build_final_mux_cmd(
+            visuals_only=pathlib.Path("vis.mp4"),
+            audio_inputs=["-i", "v.mp3"],
+            filter_complex="[0:v]null[vout];[1:a]anull[aout]",
+            render_sec=32.5,
+            out_mp4=pathlib.Path("out.mp4"),
+        )
+        cmd_str = " ".join(cmd)
+        for token in (
+            "-c:v libx264",
+            "-crf 17",
+            "-preset medium",
+            "-profile:v high",
+            "-level 4.0",
+            "-pix_fmt yuv420p",
+            "-g 15",
+            "-colorspace bt709",
+            "-color_primaries bt709",
+            "-color_trc bt709",
+            "-movflags +faststart",
+            "-c:a aac",
+            "-b:a 384k",
+            "-ar 48000",
+        ):
+            self.assertIn(token, cmd_str)
+
+        # Verify Cloudflare FLUX uses steps=6 and omits unsupported width/height
+        buf = BytesIO()
+        Image.effect_noise((1024, 1024), 45.0).convert("RGB").save(buf, format="JPEG", quality=95)
+        img_bytes = buf.getvalue()
+        self.assertGreater(len(img_bytes), 25_000)
+
+        captured_payloads: list[dict] = []
+
+        class _FakeResp:
+            headers = {"Content-Type": "image/jpeg"}
+            def read(self) -> bytes:
+                return img_bytes
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                return False
+
+        def _fake_urlopen(req, timeout=35, context=None):
+            captured_payloads.append(json.loads(req.data.decode("utf-8")))
+            return _FakeResp()
+
+        orig_cf_active = hde._CF_FLUX_ACTIVE
+        try:
+            hde._CF_FLUX_ACTIVE = True
+            with tempfile.TemporaryDirectory() as tmp:
+                out_img = pathlib.Path(tmp) / "flux.jpg"
+                with mock.patch.dict(os.environ, {"CF_ACCOUNT_ID": "acc123", "CF_API_TOKEN": "tok123"}), \
+                     mock.patch("urllib.request.urlopen", side_effect=_fake_urlopen):
+                    ok = hde.generate_cloudflare_flux_hd("Deep sea bioluminescent jellyfish", out_img, beat_num=1)
+                self.assertTrue(ok)
+                self.assertTrue(out_img.exists())
+                self.assertEqual(len(captured_payloads), 1)
+                self.assertEqual(captured_payloads[0]["steps"], 6)
+                self.assertNotIn("width", captured_payloads[0])
+                self.assertNotIn("height", captured_payloads[0])
+        finally:
+            hde._CF_FLUX_ACTIVE = orig_cf_active
+
+    def test_youtube_analytics_unmasks_403_reason(self) -> None:
+        import sys
+        import types
+        from unittest import mock
+        from story_pipeline import self_trainer as st
+
+        creds_mod = types.ModuleType("google.oauth2.credentials")
+        creds_cls = mock.MagicMock()
+        creds_cls.from_authorized_user_file.return_value = mock.MagicMock(valid=True, expired=False)
+        creds_mod.Credentials = creds_cls
+
+        gapi_mod = types.ModuleType("googleapiclient")
+        disc_mod = types.ModuleType("googleapiclient.discovery")
+        fake_yt_analytics = mock.MagicMock()
+        fake_yt_analytics.reports.return_value.query.return_value.execute.side_effect = RuntimeError(
+            "HttpError 403: YouTube Analytics API has not been used in project 427853612601 before or it is disabled."
+        )
+        disc_mod.build = mock.MagicMock(return_value=fake_yt_analytics)
+
+        stub_mods = {
+            "google": types.ModuleType("google"),
+            "google.oauth2": types.ModuleType("google.oauth2"),
+            "google.oauth2.credentials": creds_mod,
+            "googleapiclient": gapi_mod,
+            "googleapiclient.discovery": disc_mod,
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            tok_path = pathlib.Path(tmp) / "youtube_tokens.json"
+            tok_path.write_text('{"token": "ok"}', encoding="utf-8")
+            with mock.patch.dict(sys.modules, stub_mods), \
+                 self.assertLogs("automation-pipeline", level="INFO") as cm:
+                res = st.sync_youtube_analytics_feedback(token_path=tok_path)
+        self.assertIsNone(res)
+        joined = "\n".join(cm.output)
+        self.assertIn("YouTube Analytics API has not been used in project 427853612601", joined)
+        self.assertNotIn("token lacks analytics read scope", joined)
+
+    def test_zerogpu_backup_spaces_include_upsampler_and_wan22_mirrors(self) -> None:
+        import sys
+        import types
+        from unittest import mock
+        from story_pipeline import text_to_video_engine as t2v
+
+        self.assertIn("ltx_upsampler", t2v._CIRCUIT)
+        gradio_stub = types.ModuleType("gradio_client")
+        predict_calls: list[dict] = []
+
+        class _FakeClient:
+            def __init__(self, space_id, token=None, verbose=False):
+                self.space_id = space_id
+            def predict(self, **kwargs):
+                predict_calls.append({"space_id": self.space_id, **kwargs})
+                return {"video": str(img_path.with_suffix(".clip.mp4"))}
+
+        gradio_stub.Client = _FakeClient
+        gradio_stub.handle_file = lambda p: p
+
+        orig_circuit = dict(t2v._CIRCUIT)
+        orig_dead = set(t2v._DEAD_ZEROGPU_SPACES)
+        orig_pool = dict(t2v._ZEROGPU_POOL)
+        try:
+            t2v._CIRCUIT["ltx_upsampler"] = True
+            t2v._DEAD_ZEROGPU_SPACES.discard("Upsampler/ltx-video")
+            t2v._ZEROGPU_POOL["anon"] = True
+            with tempfile.TemporaryDirectory() as tmp:
+                tmp_path = pathlib.Path(tmp)
+                img_path = tmp_path / "scene_01.jpg"
+                img_path.write_bytes(b"jpg")
+                fake_clip = img_path.with_suffix(".clip.mp4")
+                fake_clip.write_bytes(b"mp4")
+                out_path = tmp_path / "out.mp4"
+                with mock.patch.dict(sys.modules, {"gradio_client": gradio_stub}), \
+                     mock.patch.object(t2v, "_save_and_validate_ai_clip", return_value=True):
+                    ok = t2v._try_ltx_gradio("camera flies forward", img_path, 4.0, out_path, "Upsampler/ltx-video", "ltx_upsampler")
+                self.assertTrue(ok)
+                self.assertEqual(len(predict_calls), 1)
+                self.assertEqual(predict_calls[0]["api_name"], "/generate_video")
+                self.assertEqual(predict_calls[0]["input_image"], str(img_path))
+
+            # Verify live Wan 2.2 backup mirrors are wired
+            wan_src = pathlib.Path(__file__).resolve().parent.parent / "story_pipeline" / "text_to_video_engine.py"
+            txt = wan_src.read_text(encoding="utf-8")
+            self.assertIn("ivannm/WAN2.2_I2V_LIGHTNING_4-8step_custom_copy", txt)
+            self.assertIn("FanzCEO/WAMU-Merge-VisualEffects-WAN2.2-I2V-LIGHTNING", txt)
+            self.assertIn("Upsampler/ltx-video", txt)
+        finally:
+            t2v._CIRCUIT.clear()
+            t2v._CIRCUIT.update(orig_circuit)
+            t2v._DEAD_ZEROGPU_SPACES.clear()
+            t2v._DEAD_ZEROGPU_SPACES.update(orig_dead)
+            t2v._ZEROGPU_POOL.clear()
+            t2v._ZEROGPU_POOL.update(orig_pool)
+
+    def test_cloudflare_cron_worker_and_single_gh_fallback(self) -> None:
+        root = pathlib.Path(__file__).resolve().parent.parent
+        toml_txt = (root / "cloudflare_cron" / "wrangler.toml").read_text(encoding="utf-8")
+        worker_txt = (root / "cloudflare_cron" / "worker.js").read_text(encoding="utf-8")
+        wf_txt = (root / ".github" / "workflows" / "story_pipeline.yml").read_text(encoding="utf-8")
+
+        self.assertIn('crons = ["17 2,8,14,20 * * *"]', toml_txt)
+        self.assertIn('GITHUB_WORKFLOW = "story_pipeline.yml"', toml_txt)
+        self.assertIn("/dispatches", worker_txt)
+        self.assertIn("env.GH_PAT", worker_txt)
+        self.assertIn("async scheduled(", worker_txt)
+        self.assertIn("cron: '53 23 * * *'", wf_txt)
 
 
 if __name__ == "__main__":

@@ -537,9 +537,10 @@ def sync_youtube_analytics_feedback(
             )
         return summary
     except Exception as exc:
-        err_l = str(exc).lower()
-        if any(k in err_l for k in ("insufficient", "forbidden", "403", "401", "unauthorized")):
-            log_print("ℹ️ [Analytics Self-Trainer] Skipping analytics sync (token lacks analytics read scope).")
+        err_text = " ".join(str(exc).split())
+        err_l = err_text.lower()
+        if any(k in err_l for k in ("insufficient", "forbidden", "403", "401", "unauthorized", "accessnotconfigured")):
+            log_print(f"ℹ️ [Analytics Self-Trainer] Skipping analytics sync ({err_text[:240]}).")
         else:
             log_recoverable_error("self_trainer.sync_youtube_analytics", exc)
         return None

@@ -1,0 +1,15 @@
+name = "automation-story-cron"
+main = "worker.js"
+compatibility_date = "2026-12-01"
+
+[triggers]
+# Exact 4 Shorts/day cadence (~07:47 AM, 01:47 PM, 07:47 PM, 01:47 AM IST).
+# Fits comfortably under YouTube 10,000 units/day (6,600) & Cloudflare 10,000 neurons/day (4,992).
+# To run 3 Shorts/day instead, swap crons to: ["17 2,10,18 * * *"]
+crons = ["17 2,8,14,20 * * *"]
+
+[vars]
+GITHUB_OWNER = "Chiru9030"
+GITHUB_REPO = "Automation"
+GITHUB_WORKFLOW = "story_pipeline.yml"
+GITHUB_REF = "main"

@@ -79,6 +79,7 @@ _CIRCUIT = {
     "ltx_i2v": True,
     "wan22_i2v": True,
     "ltx_backup": True,
+    "ltx_upsampler": True,
     "cosmos": True,
     "nasa_video": True,
     "wikimedia_video": True,
@@ -516,35 +517,47 @@ def _try_ltx_gradio(
     from gradio_client import Client, handle_file
 
     is_i2v = img_path is not None and img_path.exists()
+    if space_id == "Upsampler/ltx-video" and not is_i2v:
+        return False
     mode = "image-to-video" if is_i2v else "text-to-video"
-    api_name = "/image_to_video" if is_i2v else "/text_to_video"
+    api_name = "/generate_video" if space_id == "Upsampler/ltx-video" else ("/image_to_video" if is_i2v else "/text_to_video")
 
     for bucket, tok in _iter_hf_tokens():
         try:
             log_print(f"  🎬 [VideoEngine] Trying {space_id} ({mode}, {bucket})...")
             client = Client(space_id, token=tok, verbose=False)
-            res = client.predict(
-                prompt=prompt[:450],
-                negative_prompt=VIDEO_NEGATIVE_PROMPT,
-                input_image_filepath=handle_file(str(img_path)) if is_i2v else None,
-                input_video_filepath=None,
-                height_ui=832,
-                width_ui=480,
-                mode=mode,
-                duration_ui=3,
-                ui_frames_to_use=9,
-                seed_ui=int(time.time()) % 100000,
-                randomize_seed=True,
-                ui_guidance_scale=1,
-                improve_texture_flag=True,
-                api_name=api_name,
-            )
-            v_obj = res[0] if isinstance(res, (tuple, list)) else res
-            v_path = v_obj.get("video") if isinstance(v_obj, dict) else v_obj
-            if v_path and Path(str(v_path)).exists():
-                ok = _save_and_validate_ai_clip(Path(str(v_path)), output_path, target_duration, f"LTX-Video ({mode}/{bucket})")
-                if ok:
-                    return True
+            if space_id == "Upsampler/ltx-video":
+                res = client.predict(
+                    input_image=handle_file(str(img_path)),
+                    prompt=prompt[:450],
+                    duration=3.0,
+                    enhance_prompt=True,
+                    seed=int(time.time()) % 100000,
+                    randomize_seed=True,
+                    height=832,
+                    width=480,
+                    api_name=api_name,
+                )
+            else:
+                res = client.predict(
+                    prompt=prompt[:450],
+                    negative_prompt=VIDEO_NEGATIVE_PROMPT,
+                    input_image_filepath=handle_file(str(img_path)) if is_i2v else None,
+                    input_video_filepath=None,
+                    height_ui=832,
+                    width_ui=480,
+                    mode=mode,
+                    duration_ui=3,
+                    ui_frames_to_use=9,
+                    seed_ui=int(time.time()) % 100000,
+                    randomize_seed=True,
+                    ui_guidance_scale=1,
+                    improve_texture_flag=True,
+                    api_name=api_name,
+                )
+            v_path = _extract_gradio_video_path(res)
+            if _ingest_gradio_video_result(v_path, output_path, target_duration, f"LTX-Video ({mode}/{bucket})"):
+                return True
         except Exception as exc:
             global _VIDEO_FAIL_COUNT
             _VIDEO_FAIL_COUNT += 1
@@ -580,6 +593,24 @@ def _extract_gradio_video_path(res) -> Optional[str]:
     return None
 
 
+def _ingest_gradio_video_result(v_path: Optional[str], output_path: Path, target_duration: float, engine_label: str) -> bool:
+    """Downloads or validates a Gradio-returned video file path/URL into output_path."""
+    if not v_path:
+        return False
+    v_str = str(v_path)
+    if v_str.startswith("http"):
+        tmp = output_path.with_suffix(".hf.mp4")
+        try:
+            with urllib.request.urlopen(urllib.request.Request(v_str), timeout=40, context=_SSL_CONTEXT) as vr:
+                tmp.write_bytes(vr.read())
+            return _save_and_validate_ai_clip(tmp, output_path, target_duration, engine_label)
+        finally:
+            tmp.unlink(missing_ok=True)
+    if Path(v_str).exists():
+        return _save_and_validate_ai_clip(Path(v_str), output_path, target_duration, engine_label)
+    return False
+
+
 def _try_wan22_i2v_gradio(prompt: str, img_path: Optional[Path], target_duration: float, output_path: Path) -> bool:
     if not _CIRCUIT["wan22_i2v"] or not img_path or not img_path.exists():
         return False
@@ -591,6 +622,8 @@ def _try_wan22_i2v_gradio(prompt: str, img_path: Optional[Path], target_duration
     base_spaces = [
         ("prashant-AI-ML/Wan-2.2-pro-Superb", "superb"),
         ("Saravutw/WAN2.2_I2V_LIGHTNING_4-8step_custom", "saravutw"),
+        ("ivannm/WAN2.2_I2V_LIGHTNING_4-8step_custom_copy", "saravutw"),
+        ("FanzCEO/WAMU-Merge-VisualEffects-WAN2.2-I2V-LIGHTNING", "saravutw"),
         ("Upsampler/wan-2-2-14b-image-to-video", "upsampler"),
         ("preSalesAIAutomation/imagetovideo", "presales"),
         ("prithivMLmods/Wan2.2-Fast", "b64"),
@@ -643,20 +676,9 @@ def _try_wan22_i2v_gradio(prompt: str, img_path: Optional[Path], target_duration
                     elif kind == "upsampler":
                         common_args["end_image"] = None
                 res = client.predict(**common_args)
-
                 v_path = _extract_gradio_video_path(res)
-                if v_path and str(v_path).startswith("http"):
-                    tmp = output_path.with_suffix(".hf.mp4")
-                    with urllib.request.urlopen(urllib.request.Request(str(v_path)), timeout=40, context=_SSL_CONTEXT) as vr:
-                        tmp.write_bytes(vr.read())
-                    ok = _save_and_validate_ai_clip(tmp, output_path, target_duration, f"Wan 2.2 ({space_id}/{bucket})")
-                    tmp.unlink(missing_ok=True)
-                    if ok:
-                        return True
-                elif v_path and Path(str(v_path)).exists():
-                    ok = _save_and_validate_ai_clip(Path(str(v_path)), output_path, target_duration, f"Wan 2.2 ({space_id}/{bucket})")
-                    if ok:
-                        return True
+                if _ingest_gradio_video_result(v_path, output_path, target_duration, f"Wan 2.2 ({space_id}/{bucket})"):
+                    return True
             except Exception as exc:
                 global _VIDEO_FAIL_COUNT
                 _VIDEO_FAIL_COUNT += 1
@@ -1376,6 +1398,7 @@ def generate_scene_video(
             ltx_i2v_spaces = _ordered_zerogpu_spaces([
                 ("Lightricks/ltx-video-distilled", "ltx_i2v"),
                 ("DeepRat/LTX-Video-ZeroGPU-Optimized", "ltx_backup"),
+                ("Upsampler/ltx-video", "ltx_upsampler"),
             ])
             if _try_wan22_i2v_gradio(prompt, img_path, target_duration, output_path):
                 _SCENE_ENGINE_TAGS[beat] = "Wan 2.2 I2V"
