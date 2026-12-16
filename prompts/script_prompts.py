@@ -45,6 +45,7 @@ EPISODE: #{ep_num}
 • top_hook_banner: bold headline under 55 characters.
 • title_a: primary YouTube Short title under 82 chars (crisp factual/numeric hook, zero clickbait clichés).
 • title_b: distinct alternate A/B test YouTube Short title under 82 chars (curiosity-gap or stakes-question angle for 24h auto-swap).
+• description_hook: 1 crisp factual hook sentence + 1 topic-specific engagement question for Line 1 of the YouTube Short description.
 • character_dna: invariant visual subject signature (for science/space/tech stories without a human hero, describe the central recurring subject/environment & palette in >=20 chars instead of inventing a random human).
 • visual_anchor: unified environment + lighting palette across all scenes.
 • For EVERY scene:
@@ -63,6 +64,7 @@ Output JSON only:
   "top_hook_banner": "...",
   "title_a": "...",
   "title_b": "...",
+  "description_hook": "...",
   "hook_headline": "VIRAL HOOK 3-4 WORDS",
   "character_dna": "...",
   "visual_anchor": "...",
@@ -84,8 +86,8 @@ Output JSON only:
       "visual_prompt": "..."
     }}
   ],
-  "seo_tags": ["viral", "reels", "shorts", "whatif", "science", "trending"],
-  "hashtags": ["#shorts", "#viral", "#reels", "#whatif", "#science"],
+  "seo_tags": ["science", "discovery", "space", "technology", "curiosity"],
+  "hashtags": ["#shorts", "#science", "#discovery", "#technology"],
   "pinned_comment": "..."
 }}
 """
@@ -115,6 +117,7 @@ Output JSON ONLY:
   "category": "Dark Sci-Fi | Relatable Comedy | Science Paradox | Historical Mystery",
   "style": "Hyper-realistic CGI dark sci-fi Unreal Engine 5 render, 8k",
   "news_source_headline": "the headline that inspired this topic",
+  "news_source_name": "Publisher name from headline (e.g. The Guardian, NASA, TechCrunch)",
   "viral_angle": "why this will get millions of views"
 }}
 """

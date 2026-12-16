@@ -110,5 +110,9 @@ Automated suite (`tests/test_automation_v1.py`):
 - Enforces AST-wide guarantee of **0 silently swallowed exceptions** (`except: pass/continue`) across all Python modules.
 - Validates production secret startup enforcement, deterministic 5-gate hook/duration planning, JWT tenant isolation, `/healthz`, `/readyz`, and `/metrics`.
 
+## Versioning & Release Policy
+- Bump the minor version (`v3.1`, `v3.2`, `v3.3`…) in [`story_runner.py`](story_runner.py) (`PIPELINE_VERSION`) for every incremental upgrade or polish change and publish a matching GitHub Release tag.
+- Reserve major version bumps (`v4.0`, etc.) strictly for massive architectural upgrades or explicit user requests.
+
 ## License
 MIT License — see [LICENSE](LICENSE).

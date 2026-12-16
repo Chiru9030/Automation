@@ -161,7 +161,9 @@ def extract_numeric_callouts(
             if idx + 1 < len(words):
                 nxt_clean = str(words[idx + 1].get("word") or "").strip(".,!?;:\"'()")
                 nxt_low = nxt_clean.lower()
-                if nxt_low in _STAT_UNIT_WORDS or nxt_low.endswith(("/h", "/s", "°c", "°f")):
+                if nxt_low in ("percent", "pct"):
+                    label = f"{raw_tok.rstrip('%')}%"
+                elif nxt_low in _STAT_UNIT_WORDS or nxt_low.endswith(("/h", "/s", "°c", "°f")):
                     label = f"{raw_tok} {nxt_clean}"
                 elif not has_symbol and num_val < 100 and "." not in digits_only:
                     # Skip bare small integers unless accompanied by a unit/currency/percent

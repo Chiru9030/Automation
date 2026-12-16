@@ -176,7 +176,95 @@ def render_with_remotion(cmd: list, cwd: str, out_file: Path) -> bool:
     return False
 
 
-PIPELINE_VERSION = "v3.0.0"
+PIPELINE_VERSION = "v3.1"
+
+_BANNED_SHORTS_HASHTAGS = {"#viral", "#reels", "#fyp", "#trending", "#viralvideos"}
+
+
+def _extract_news_source_name(topic_data: dict, script_data: dict) -> str:
+    """Extracts clean publisher attribution (e.g. 'The Guardian', 'NASA') from Stage 1 news metadata."""
+    explicit = str(topic_data.get("news_source_name") or script_data.get("news_source_name") or "").strip()
+    if explicit and explicit.lower() not in ("unknown", "none", "n/a", "science & technology viral curiosity"):
+        return explicit[:45]
+    headline = str(topic_data.get("news_source_headline") or script_data.get("news_inspiration") or "").strip()
+    if " - " in headline:
+        cand = headline.rsplit(" - ", 1)[-1].strip()
+        if 2 <= len(cand) <= 45 and not cand.endswith("."):
+            return cand
+    low = headline.lower()
+    for token, pub in (("nasa", "NASA"), ("techcrunch", "TechCrunch"), ("nature", "Nature")):
+        if token in low:
+            return pub
+    return ""
+
+
+def _build_clean_shorts_hashtags(raw_tags: list[str] | None, genre: str, topic: str) -> list[str]:
+    """Keeps #shorts plus 2-3 topic-specific hashtags only (drops generic #viral/#reels spam)."""
+    cleaned: list[str] = ["#shorts"]
+    seen = {"#shorts"}
+    for tag in (raw_tags or []):
+        t = str(tag or "").strip()
+        if not t:
+            continue
+        if not t.startswith("#"):
+            t = f"#{re.sub(r'[^A-Za-z0-9_]', '', t)}"
+        low = t.lower()
+        if len(low) < 3 or low in seen or low in _BANNED_SHORTS_HASHTAGS:
+            continue
+        seen.add(low)
+        cleaned.append(low)
+        if len(cleaned) >= 4:
+            return cleaned
+    g_low = f"{genre} {topic}".lower()
+    pool = (
+        ["#space", "#astronomy", "#nasa"] if any(k in g_low for k in ("space", "nasa", "planet", "orbit", "star", "cosmic", "meteor"))
+        else ["#cybersecurity", "#ai", "#tech"] if any(k in g_low for k in ("ai", "hack", "chip", "tech", "crypto", "code", "server"))
+        else ["#medicine", "#biology", "#science"] if any(k in g_low for k in ("measles", "immune", "brain", "body", "virus", "health"))
+        else ["#science", "#discoveries", "#facts"]
+    )
+    for tag in pool:
+        if tag not in seen:
+            seen.add(tag)
+            cleaned.append(tag)
+        if len(cleaned) >= 4:
+            break
+    return cleaned[:4]
+
+
+def build_shorts_description(
+    chapter_title: str,
+    ep_num: int,
+    full_text: str,
+    script_data: dict,
+    topic_data: dict,
+    raw_hashtags: list[str] | None = None,
+    genre: str = "",
+) -> tuple[str, list[str]]:
+    """
+    Formats high-trust Shorts descriptions:
+      - Line 1: 1-sentence hook + topic-specific engagement question
+      - Body: Full narration text for YouTube Search SEO
+      - Footer: Episode {N} (• Source: {source_name}) + #shorts & 2-3 topic hashtags
+    """
+    hook_override = " ".join(str(script_data.get("description_hook") or "").split()).strip()
+    if hook_override and "?" in hook_override:
+        line_1 = hook_override
+    else:
+        hook_part = str(topic_data.get("hook_premise") or script_data.get("hook_premise") or "").strip().split(". ")[0].strip()
+        if hook_part and not hook_part.endswith((".", "!", "?")):
+            hook_part += "."
+        if not hook_part:
+            hook_part = f"{chapter_title.rstrip('?!.')}."
+        q_raw = str(script_data.get("pinned_comment") or "").strip()
+        q_match = re.search(r"([^.!?]*\?)", q_raw)
+        question = q_match.group(1).strip() if q_match else f"What surprises you most about {chapter_title.rstrip('?!.')}?"
+        line_1 = f"{hook_part} {question}".strip()
+
+    source_name = _extract_news_source_name(topic_data, script_data)
+    footer_meta = f"Episode {ep_num} • Source: {source_name}" if source_name else f"Episode {ep_num}"
+    clean_hashtags = _build_clean_shorts_hashtags(raw_hashtags, genre, chapter_title)
+    desc = f"{line_1}\n\n{full_text.strip()}\n\n{footer_meta}\n{' '.join(clean_hashtags)}"
+    return desc, clean_hashtags
 
 
 def _normalize_ab_title(raw_title: str, ep_num: int, fallback: str) -> str:
@@ -691,40 +779,24 @@ def process_next_story(custom_topic: str | None = None, publish: bool = True) ->
 
         full_text = " ".join([b["narration"] for b in beats])
 
-        # Dynamic Topic SEO & Viral Hashtag Injection
+        # Dynamic Topic SEO & Clean Hashtag Injection
         seo_tags = script_data.get("seo_tags") or [
-            "what if", "mind blowing facts", "science experiment", "universe facts",
-            "viral shorts", "did you know", "space paradox", "unsolved mystery",
-            "shocking revelation", "educational shorts", "science animation", "curiosity"
+            "science facts", "tech discoveries", "space exploration", "engineering",
+            "science documentary", "curiosity", "physics", "biology",
         ]
-        hashtags = script_data.get("hashtags") or ["#shorts", "#viral", "#science", "#curiosity", "#whatif"]
-        pinned_comm = script_data.get("pinned_comment") or f"Would you survive {chapter_title}? Drop your theory in the comments! 👇 Subscribe for daily curiosity drops! 🚀"
-        loop_hint = script_data.get("loop_lead_in", "Watch closely as the loop connects!")
-
-        # Generate automated YouTube chapter markers for search SEO
-        chapters = []
-        running_sec = 0.0
-        for b in beats:
-            b_dur = b.get("duration_in_frames", 348) / 30.0
-            mins = int(running_sec // 60)
-            secs = int(running_sec % 60)
-            tag_name = b.get("hook_trigger") or f"Beat #{b.get('beat_number', 1)}"
-            chapters.append(f"{mins}:{secs:02d} {tag_name}")
-            running_sec += b_dur
-        chapters_block = "\n".join(chapters)
-
-        yt_desc = (
-            f"{chapter_title}\n\n"
-            f"Episode {ep_num} • Dynamic Viral Curiosity Universe\n\n"
-            f"⏱️ CHAPTERS:\n{chapters_block}\n\n"
-            f"{full_text}\n\n"
-            f"🔄 Loop Secret: {loop_hint}\n\n"
-            f"{' '.join(hashtags)}\n\n"
-            f"Subscribe for new mind-bending episodes every day!"
+        pinned_comm = script_data.get("pinned_comment") or f"What part of {chapter_title} surprised you most? Share your take below!"
+        yt_desc, hashtags = build_shorts_description(
+            chapter_title=chapter_title,
+            ep_num=ep_num,
+            full_text=full_text,
+            script_data=script_data,
+            topic_data=topic_data,
+            raw_hashtags=script_data.get("hashtags"),
+            genre=genre,
         )
         yt_tags = get_category_weighted_tags(genre, chapter_title, seo_tags)
 
-        ig_caption = f"🚨 {chapter_title} (Part {ep_num})\n\n{hook_hl}\n\nFollow for more episodes every day! 🎬✨ {' '.join(hashtags)}"
+        ig_caption = f"🚨 {chapter_title} (Ep {ep_num})\n\n{hook_hl}\n\n{' '.join(hashtags)}"
 
         if publish:
             allowed_now, quota_reason, allow_comment = can_upload_youtube_today()

@@ -56,7 +56,6 @@ def append_hud_and_progress_to_ass(
         "Style: BrandBadge,Anton,32,&H0000E6FF,&H00000000,&H00000000,&H90000000,0,0,0,0,100,100,2,0,1,4,2,7,45,40,55,1\n"
         "Style: HookBanner,Anton,36,&H00FFFFFF,&H00000000,&H00000000,&HE0000000,0,0,0,0,100,100,2,0,1,5,2,8,30,30,60,1\n"
         "Style: ArchiveMark,Anton,24,&H00D0D0D0,&H00000000,&H00000000,&H90000000,0,0,0,0,100,100,1,0,1,3,2,7,45,40,55,1\n"
-        "Style: ProgressBar,Anton,10,&H0000E6FF,&H0000E6FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,0,0,1,0,0,10,1\n"
     )
 
     if "[V4+ Styles]" in text and "HUDTopRight" not in text:
@@ -97,25 +96,9 @@ def append_hud_and_progress_to_ass(
             )
     # Note: "modern_minimalist" intentionally adds ZERO top overlay elements! Pure cinematic full bleed.
 
-    # 2. Subtle Bottom Retention Progress Bar (Divided into 20 advancing keyframes)
-    step_sec = total_duration / 20.0
-    bar_color = "&H0000E6FF&" if chosen_theme != "curiosity_banner" else "&H00E6FF00&"
-    for step in range(20):
-        t_start = step * step_sec
-        t_end = (step + 1) * step_sec
-        s_h, s_m, s_s = int(t_start // 3600), int((t_start % 3600) // 60), int(t_start % 60)
-        s_cs = int(round((t_start - int(t_start)) * 100))
-        e_h, e_m, e_s = int(t_end // 3600), int((t_end % 3600) // 60), int(t_end % 60)
-        e_cs = int(round((t_end - int(t_end)) * 100))
-
-        ts_start = f"{s_h}:{s_m:02d}:{s_s:02d}.{s_cs:02d}"
-        ts_end = f"{e_h}:{e_m:02d}:{e_s:02d}.{e_cs:02d}"
-        line_w = int(1080 * ((step + 1) / 20.0))
-
-        draw_tag = r"{\p1\c" + bar_color + r"\bord0\shad0}" + f"m 0 0 l {line_w} 0 {line_w} 6 0 6" + r"{\p0}"
-        hud_events.append(f"Dialogue: 0,{ts_start},{ts_end},ProgressBar,,0,0,0,,{draw_tag}")
-
-    updated_text = text.strip() + "\n" + "\n".join(hud_events) + "\n"
-    ass_path.write_text(updated_text, encoding="utf-8")
+    # Note: Legacy bottom yellow ProgressBar intentionally removed (superseded by v3.0 top cyan progress bar).
+    if hud_events:
+        updated_text = text.strip() + "\n" + "\n".join(hud_events) + "\n"
+        ass_path.write_text(updated_text, encoding="utf-8")
     log_print(f"✨ [HUD Engine] Applied visual theme '{chosen_theme}' (Episode #{episode_num}) into {ass_path.name}")
 

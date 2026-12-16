@@ -286,8 +286,10 @@ class Gen2UpgradeTests(unittest.TestCase):
         fast_src = (pathlib.Path(__file__).resolve().parent.parent / "story_pipeline" / "fast_video_engine.py").read_text(encoding="utf-8")
         self.assertIn("setpts=PTS-STARTPTS", fast_src)
         self.assertIn("silenceremove", fast_src)
-        self.assertIn("apad=pad_dur=0.14", fast_src)
-        self.assertIn("tpad=stop_mode=clone:stop_duration=0.15", fast_src)
+        self.assertIn("apad=pad_dur=0.22", fast_src)
+        self.assertIn("tpad=stop_mode=clone:stop_duration=0.22", fast_src)
+        hud_src = (pathlib.Path(__file__).resolve().parent.parent / "story_pipeline" / "hud_overlay_engine.py").read_text(encoding="utf-8")
+        self.assertNotIn("Style: ProgressBar", hud_src)
         sub_src = (pathlib.Path(__file__).resolve().parent.parent / "story_pipeline" / "kinetic_subtitle_engine.py").read_text(encoding="utf-8")
         self.assertIn("TopHookBanner,Anton,56,&H0000E5FF,&H00FFFFFF,&H55080A12", sub_src)
 
@@ -553,7 +555,12 @@ class Gen2UpgradeTests(unittest.TestCase):
         self.assertIn("~/.cache/kokoro", wf_txt)
         self.assertIn("CF_API_TOKEN", wf_txt)
         runner_txt = (root / "story_runner.py").read_text(encoding="utf-8")
-        self.assertIn('PIPELINE_VERSION = "v3.0.0"', runner_txt)
+        self.assertIn('PIPELINE_VERSION = "v3.1"', runner_txt)
+        agents_txt = (root / "AGENTS.md").read_text(encoding="utf-8")
+        readme_txt = (root / "README.md").read_text(encoding="utf-8")
+        self.assertIn("v3.1", agents_txt)
+        self.assertIn("v4.0", agents_txt)
+        self.assertIn("Versioning & Release Policy", readme_txt)
         gitignore_txt = (root / ".gitignore").read_text(encoding="utf-8")
         self.assertIn("cloudflare_cron/.wrangler/", gitignore_txt)
 
@@ -1665,6 +1672,102 @@ class Gen2UpgradeTests(unittest.TestCase):
             wf_comp = (pathlib.Path(__file__).resolve().parent.parent / ".github" / "workflows" / "weekly_compilation.yml").read_text(encoding="utf-8")
             self.assertIn("cron: '30 13 * * 0'", wf_comp)
             self.assertIn("story_pipeline.compilation_builder", wf_comp)
+
+    def test_stat_callout_percent_formatting_and_no_legacy_bottom_bar(self) -> None:
+        from story_pipeline.kinetic_subtitle_engine import compile_kinetic_subtitles, verify_mobile_safe_zones
+        from story_pipeline.hud_overlay_engine import append_hud_and_progress_to_ass
+
+        beats = [
+            {
+                "duration_in_frames": 180,
+                "words": [
+                    {"word": "Measles", "start_frame": 0, "end_frame": 16},
+                    {"word": "erased", "start_frame": 17, "end_frame": 32},
+                    {"word": "73", "start_frame": 33, "end_frame": 48},
+                    {"word": "percent", "start_frame": 49, "end_frame": 68},
+                    {"word": "fast", "start_frame": 69, "end_frame": 84},
+                ],
+            }
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            ass_p = pathlib.Path(tmp) / "percent_callout.ass"
+            compile_kinetic_subtitles(beats, ass_p, episode_num=88, top_hook_banner="HOW MEASLES ERASES MEMORY")
+            txt = ass_p.read_text(encoding="utf-8")
+            self.assertIn("[ 73% ]", txt)
+            self.assertNotIn("73 PERCENT", txt)
+            safe_ok, issues = verify_mobile_safe_zones(ass_p)
+            self.assertTrue(safe_ok, f"Safe-zone failed: {issues}")
+
+            append_hud_and_progress_to_ass(ass_p, category="Science", total_duration=6.0, episode_num=88)
+            hud_txt = ass_p.read_text(encoding="utf-8")
+            self.assertNotIn("Style: ProgressBar", hud_txt)
+
+    def test_clean_high_trust_shorts_description(self) -> None:
+        import importlib
+        import sys
+        import types
+        from unittest import mock
+
+        google_mod = types.ModuleType("google")
+        oauth2_mod = types.ModuleType("google.oauth2")
+        creds_mod = types.ModuleType("google.oauth2.credentials")
+        creds_mod.Credentials = mock.MagicMock()
+        gapi_mod = types.ModuleType("googleapiclient")
+        disc_mod = types.ModuleType("googleapiclient.discovery")
+        disc_mod.build = mock.MagicMock()
+        http_mod = types.ModuleType("googleapiclient.http")
+        http_mod.MediaFileUpload = mock.MagicMock()
+        insta_mod = types.ModuleType("instagrapi")
+        insta_mod.Client = mock.MagicMock()
+
+        stub_modules = {
+            "google": google_mod,
+            "google.oauth2": oauth2_mod,
+            "google.oauth2.credentials": creds_mod,
+            "googleapiclient": gapi_mod,
+            "googleapiclient.discovery": disc_mod,
+            "googleapiclient.http": http_mod,
+            "instagrapi": insta_mod,
+        }
+        prev_mods = {k: sys.modules.get(k) for k in ("main", "story_runner")}
+        try:
+            with mock.patch.dict(sys.modules, stub_modules):
+                sys.modules.pop("main", None)
+                sys.modules.pop("story_runner", None)
+                sr = importlib.import_module("story_runner")
+
+                desc, tags = sr.build_shorts_description(
+                    chapter_title="Measles Erases Immune Memory",
+                    ep_num=87,
+                    full_text="Measles wipes up to 73% of protective antibodies from memory cells.",
+                    script_data={
+                        "description_hook": "Measles can erase up to 73% of your antibodies. How does your immune system recover?",
+                    },
+                    topic_data={
+                        "news_source_headline": "Ohio Teen Dies of Measles Complications - Yahoo News Singapore",
+                    },
+                    raw_hashtags=["#shorts", "#viral", "#reels", "#medicine", "#immune"],
+                    genre="Medical Science",
+                )
+                first_line = desc.splitlines()[0]
+                self.assertIn("Measles can erase up to 73% of your antibodies.", first_line)
+                self.assertIn("?", first_line)
+                self.assertIn("Measles wipes up to 73% of protective antibodies from memory cells.", desc)
+                self.assertIn("Episode 87 • Source: Yahoo News Singapore", desc)
+                self.assertIn("#shorts", desc)
+                self.assertNotIn("#viral", desc.lower())
+                self.assertNotIn("#reels", desc.lower())
+                self.assertNotIn("viral", [t.lower() for t in tags])
+                self.assertNotIn("reels", [t.lower() for t in tags])
+                self.assertNotIn("⏱️ CHAPTERS:", desc)
+                self.assertNotIn("Dynamic Viral Curiosity Universe", desc)
+                self.assertNotIn("Loop Secret", desc)
+        finally:
+            for mod_name, prev in prev_mods.items():
+                if prev is None:
+                    sys.modules.pop(mod_name, None)
+                else:
+                    sys.modules[mod_name] = prev
 
 
 if __name__ == "__main__":
