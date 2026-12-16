@@ -1,6 +1,5 @@
 {
   "avoid_patterns": [
-    "Keep spoken script total strictly between 75 and 125 words so pacing stays punchy under 50 seconds.",
     "Keep consistent visual subject and lighting anchor (character_dna + visual_anchor) across scenes without forcing human characters into pure science/cosmos visuals.",
     "Never include watermark words, logos, or text badges in visual_prompt / video_prompt.",
     "Tighten phrasing: keep total spoken words <= 118 to guarantee <55s duration.",
@@ -8,11 +7,15 @@
     "Every video_prompt must specify natural camera movement and grounded physical motion matching the actual scene image.",
     "Never extrapolate or invent unverified statistics or domain-alien disasters; cite ONLY exact facts from the headline.",
     "Open Scene 1 with an immediate stakes-first discovery, paradox, or tension fact under 18 words (no slow throat-clearing).",
-    "Every video_prompt must specify bold camera movement plus moving foreground elements (sparks, waves, debris)."
+    "Every video_prompt must specify bold camera movement plus moving foreground elements (sparks, waves, debris).",
+    "Avoid low-retention pacing/framing (16% retention, 8 views): hyQlpxeFtqs",
+    "Tighten opening hook & drop stagnant angle (40% retention): The Secret Behind your shadow suddenly stops following you"
   ],
   "winning_patterns": [
     "Rotate scroll-stopping hooks: startling real discovery, hidden design flaw, counter-intuitive body/history fact, or extreme physics paradox.",
-    "Pair specific optical lens framing (24mm anamorphic, 35mm macro, 10mm ultra-wide) with kinetic motion verbs."
+    "Pair specific optical lens framing (24mm anamorphic, 35mm macro, 10mm ultra-wide) with kinetic motion verbs.",
+    "Emulate high-retention Short (401% retention, 41 views): The Secret Behind fall into a bottomless pit that goes str",
+    "Emulate high-retention Short (295% retention, 18 views): The immortal jellyfish that can live forever (Ep 30) #shor"
   ],
   "best_episodes": [
     {
@@ -46,5 +49,24 @@
       "score": 8.0
     }
   ],
-  "updated_utc": "2026-12-16T04:47:42.887915+00:00"
+  "updated_utc": "2026-12-16T18:48:44.583759+00:00",
+  "top_retention_hooks": [
+    "Emulate high-retention Short (401% retention, 41 views): The Secret Behind fall into a bottomless pit that goes str",
+    "Emulate high-retention Short (295% retention, 18 views): The immortal jellyfish that can live forever (Ep 30) #shor",
+    "Emulate high-retention Short (160% retention, 32 views): What happens if an asteroid the size of a coin hit Earth a"
+  ],
+  "retention_anti_patterns": [
+    "Avoid low-retention pacing/framing (16% retention, 8 views): hyQlpxeFtqs",
+    "Tighten opening hook & drop stagnant angle (40% retention): The Secret Behind your shadow suddenly stops following you",
+    "Tighten opening hook & drop stagnant angle (51% retention): eUEietCKuq0"
+  ],
+  "analytics_summary": {
+    "avg_retention_pct": 94.1,
+    "avg_view_duration_sec": 45.8,
+    "total_views": 1546,
+    "video_count": 25,
+    "best_topic": "The Secret Behind fall into a bottomless pit that goes straight (Part 46) #shorts",
+    "best_video_id": "H0CuXxPmjeo",
+    "updated_utc": "2026-12-16T18:48:44.583740+00:00"
+  }
 }
