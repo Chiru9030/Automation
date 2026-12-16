@@ -553,7 +553,9 @@ class Gen2UpgradeTests(unittest.TestCase):
         self.assertIn("~/.cache/kokoro", wf_txt)
         self.assertIn("CF_API_TOKEN", wf_txt)
         runner_txt = (root / "story_runner.py").read_text(encoding="utf-8")
-        self.assertIn('PIPELINE_VERSION = "v2.5.0"', runner_txt)
+        self.assertIn('PIPELINE_VERSION = "v3.0.0"', runner_txt)
+        gitignore_txt = (root / ".gitignore").read_text(encoding="utf-8")
+        self.assertIn("cloudflare_cron/.wrangler/", gitignore_txt)
 
     def test_anton_kinetic_subtitles_and_safe_margin(self) -> None:
         from story_pipeline.kinetic_subtitle_engine import compile_kinetic_subtitles
@@ -1277,6 +1279,9 @@ class Gen2UpgradeTests(unittest.TestCase):
                 return False
 
         def _fake_urlopen(req, timeout=35, context=None):
+            if "flux-1-schnell" not in req.full_url:
+                import urllib.error
+                raise urllib.error.HTTPError(req.full_url, 400, "FLUX.2 unavailable in fallback test", {}, None)
             captured_payloads.append(json.loads(req.data.decode("utf-8")))
             return _FakeResp()
 
@@ -1431,6 +1436,235 @@ class Gen2UpgradeTests(unittest.TestCase):
         spoken, mapping = normalize_text_for_tts("Hackers stole $7.4 billion.")
         self.assertIn("$7.4", spoken)
         self.assertEqual([orig for orig, _ in mapping], ["Hackers", "stole", "$7.4", "billion."])
+
+    def test_flux2_klein_multi_reference_and_flux1_fallback(self) -> None:
+        from io import BytesIO
+        import os
+        import urllib.error
+        from unittest import mock
+        from PIL import Image
+        from story_pipeline import hd_image_engine as hde
+
+        buf = BytesIO()
+        Image.effect_noise((1024, 1024), 48.0).convert("RGB").save(buf, format="JPEG", quality=95)
+        img_bytes = buf.getvalue()
+
+        calls: list[dict] = []
+
+        class _FakeResp:
+            headers = {"Content-Type": "image/jpeg"}
+            def read(self) -> bytes:
+                return img_bytes
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                return False
+
+        def _fake_urlopen_flux2(req, timeout=45, context=None):
+            ct = req.get_header("Content-type") or ""
+            calls.append({"url": req.full_url, "ct": ct, "body": req.data})
+            return _FakeResp()
+
+        orig_active = hde._CF_FLUX_ACTIVE
+        orig_pub_dir = hde.PUBLIC_IMAGES_DIR
+        try:
+            hde._CF_FLUX_ACTIVE = True
+            with tempfile.TemporaryDirectory() as tmp:
+                tmp_path = pathlib.Path(tmp)
+                hde.PUBLIC_IMAGES_DIR = tmp_path
+                beats = [
+                    {"scene_number": 2, "beat_number": 2, "visual_prompt": "Glowing gold circuit trace", "narration": "Trace flows."},
+                    {"scene_number": 1, "beat_number": 1, "visual_prompt": "Dark server aisle neon lights", "narration": "Opening hook 100."},
+                ]
+                with mock.patch.dict(os.environ, {"CF_ACCOUNT_ID": "acc1", "CF_API_TOKEN": "tok1"}), \
+                     mock.patch("urllib.request.urlopen", side_effect=_fake_urlopen_flux2), \
+                     mock.patch("story_pipeline.strict_pipeline_auditor.audit_single_visual_asset", return_value={"quality": "1080x1920", "clarity": 40.0}):
+                    hde.generate_all_beat_images(beats, episode_num=99)
+
+                # Scene 1 MUST generate first without input_image_0, then Scene 2 with input_image_0 multipart ref
+                self.assertEqual(len(calls), 2)
+                self.assertIn("flux-2-klein-4b", calls[0]["url"])
+                self.assertIn("multipart/form-data", calls[0]["ct"])
+                self.assertNotIn(b"input_image_0", calls[0]["body"])
+                self.assertIn("flux-2-klein-4b", calls[1]["url"])
+                self.assertIn(b'name="input_image_0"', calls[1]["body"])
+
+                # Verify FLUX.2-klein-4b -> FLUX.2-dev -> FLUX.1-schnell fallback order on HTTP 400
+                tried_models: list[str] = []
+
+                def _fallback_urlopen(req, timeout=45, context=None):
+                    tried_models.append(req.full_url.rsplit("/", 1)[-1])
+                    if "flux-1-schnell" not in req.full_url:
+                        raise urllib.error.HTTPError(req.full_url, 400, "Model error", {}, None)
+                    return _FakeResp()
+
+                fb_out = tmp_path / "fallback.jpg"
+                with mock.patch.dict(os.environ, {"CF_ACCOUNT_ID": "acc1", "CF_API_TOKEN": "tok1"}), \
+                     mock.patch("urllib.request.urlopen", side_effect=_fallback_urlopen):
+                    ok = hde.generate_cloudflare_flux_hd("Deep sea vents", fb_out, beat_num=1)
+                self.assertTrue(ok)
+                self.assertEqual(tried_models, ["flux-2-klein-4b", "flux-2-dev", "flux-1-schnell"])
+        finally:
+            hde._CF_FLUX_ACTIVE = orig_active
+            hde.PUBLIC_IMAGES_DIR = orig_pub_dir
+
+    def test_ab_title_optimizer_24h_swaps_below_median(self) -> None:
+        import datetime
+        import sys
+        import types
+        from unittest import mock
+        from story_pipeline import quota_planner as qp
+        from story_pipeline import self_trainer as st
+
+        now = datetime.datetime.now(datetime.timezone.utc)
+        t_30h = (now - datetime.timedelta(hours=30)).isoformat()
+        t_72h = (now - datetime.timedelta(hours=72)).isoformat()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = pathlib.Path(tmp)
+            orig_scores = st.EPISODE_SCORES_FILE
+            orig_rules = st.LEARNED_RULES_FILE
+            orig_quota = qp.QUOTA_STATE_FILE
+            st.EPISODE_SCORES_FILE = tmp_path / "episode_scores.jsonl"
+            st.LEARNED_RULES_FILE = tmp_path / "learned_rules.json"
+            qp.QUOTA_STATE_FILE = tmp_path / "quota_state.json"
+
+            try:
+                tok_file = tmp_path / "youtube_tokens.json"
+                tok_file.write_text('{"token": "ok"}', encoding="utf-8")
+
+                rows = [
+                    {"episode": 80, "topic": "Baseline 1", "youtube_video_id": "vid_med_1", "published_at_utc": t_72h, "title_a": "Baseline 1 #shorts", "title_b": "Alt 1 #shorts", "ab_swapped": False},
+                    {"episode": 81, "topic": "Baseline 2", "youtube_video_id": "vid_med_2", "published_at_utc": t_72h, "title_a": "Baseline 2 #shorts", "title_b": "Alt 2 #shorts", "ab_swapped": False},
+                    {"episode": 84, "topic": "Underperformer", "youtube_video_id": "vid_low", "published_at_utc": t_30h, "title_a": "Title A Weak (Ep 84) #shorts", "title_b": "Why Everyone Missed Title B (Ep 84) #shorts", "ab_swapped": False},
+                    {"episode": 85, "topic": "Winner", "youtube_video_id": "vid_high", "published_at_utc": t_30h, "title_a": "Title A Strong (Ep 85) #shorts", "title_b": "Alt B Strong (Ep 85) #shorts", "ab_swapped": False},
+                ]
+                st.EPISODE_SCORES_FILE.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+
+                creds_mod = types.ModuleType("google.oauth2.credentials")
+                creds_mod.Credentials = mock.MagicMock()
+                creds_mod.Credentials.from_authorized_user_file.return_value = mock.MagicMock(
+                    scopes=["https://www.googleapis.com/auth/youtube.upload", "https://www.googleapis.com/auth/youtube.force-ssl"]
+                )
+
+                fake_yt = mock.MagicMock()
+                fake_yt.videos.return_value.list.return_value.execute.return_value = {
+                    "items": [
+                        {"id": "vid_med_1", "snippet": {"title": "Baseline 1 #shorts", "categoryId": "28"}, "statistics": {"viewCount": "500"}},
+                        {"id": "vid_med_2", "snippet": {"title": "Baseline 2 #shorts", "categoryId": "28"}, "statistics": {"viewCount": "700"}},
+                        {"id": "vid_low", "snippet": {"title": "Title A Weak (Ep 84) #shorts", "categoryId": "28"}, "statistics": {"viewCount": "120"}},
+                        {"id": "vid_high", "snippet": {"title": "Title A Strong (Ep 85) #shorts", "categoryId": "28"}, "statistics": {"viewCount": "1400"}},
+                    ]
+                }
+                disc_mod = types.ModuleType("googleapiclient.discovery")
+                disc_mod.build = mock.MagicMock(return_value=fake_yt)
+
+                stubs = {
+                    "google": types.ModuleType("google"),
+                    "google.oauth2": types.ModuleType("google.oauth2"),
+                    "google.oauth2.credentials": creds_mod,
+                    "googleapiclient": types.ModuleType("googleapiclient"),
+                    "googleapiclient.discovery": disc_mod,
+                }
+                with mock.patch.dict(sys.modules, stubs):
+                    swaps = st.optimize_ab_titles_24h(token_path=tok_file)
+
+                # Median across [120, 500, 700, 1400] is 600 -> only vid_low (120) swaps to Title B
+                self.assertEqual(len(swaps), 1)
+                self.assertEqual(swaps[0]["video_id"], "vid_low")
+                fake_yt.videos.return_value.update.assert_called_once()
+                upd_body = fake_yt.videos.return_value.update.call_args.kwargs["body"]
+                self.assertEqual(upd_body["snippet"]["title"], "Why Everyone Missed Title B (Ep 84) #shorts")
+
+                learned = json.loads(st.LEARNED_RULES_FILE.read_text(encoding="utf-8"))
+                self.assertEqual(learned["ab_title_history"][0]["video_id"], "vid_low")
+                qstate = qp.load_quota_state()
+                self.assertEqual(qstate["youtube_units_today"], 51)  # 1 videos.list + 50 videos.update
+            finally:
+                st.EPISODE_SCORES_FILE = orig_scores
+                st.LEARNED_RULES_FILE = orig_rules
+                qp.QUOTA_STATE_FILE = orig_quota
+
+    def test_progress_bar_and_animated_stat_callouts_safe_zones(self) -> None:
+        from story_pipeline.kinetic_subtitle_engine import compile_kinetic_subtitles, verify_mobile_safe_zones
+
+        beats = [
+            {
+                "duration_in_frames": 180,
+                "words": [
+                    {"word": "Hackers", "start_frame": 0, "end_frame": 15},
+                    {"word": "stole", "start_frame": 16, "end_frame": 30},
+                    {"word": "$7.4", "start_frame": 31, "end_frame": 48},
+                    {"word": "billion", "start_frame": 49, "end_frame": 65},
+                ],
+            },
+            {
+                "duration_in_frames": 180,
+                "words": [
+                    {"word": "Speeds", "start_frame": 0, "end_frame": 15},
+                    {"word": "hit", "start_frame": 16, "end_frame": 28},
+                    {"word": "122,000", "start_frame": 29, "end_frame": 48},
+                    {"word": "km/h", "start_frame": 49, "end_frame": 65},
+                ],
+            },
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            ass_p = pathlib.Path(tmp) / "motion.ass"
+            compile_kinetic_subtitles(beats, ass_p, episode_num=88, top_hook_banner="HOW $7.4B VANISHED")
+            txt = ass_p.read_text(encoding="utf-8")
+            self.assertIn(r"\pos(80,232)", txt)
+            self.assertIn(r"\clip(80,224,898,244)", txt)
+            self.assertIn("Style: StatCallout", txt)
+            self.assertIn("$7.4 BILLION", txt)
+            self.assertIn("122,000 KM/H", txt)
+            safe_ok, issues = verify_mobile_safe_zones(ass_p)
+            self.assertTrue(safe_ok, f"Safe-zone failed: {issues}")
+
+    def test_weekly_compilation_ranking_chapters_and_graceful_skip(self) -> None:
+        import datetime
+        from story_pipeline import compilation_builder as cb
+
+        now = datetime.datetime.now(datetime.timezone.utc)
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = pathlib.Path(tmp)
+            scores_f = tmp_path / "episode_scores.jsonl"
+            records = [
+                {"episode": 80, "topic": "Topic 80", "llm_score": 8.0, "youtube_video_id": "v80", "published_at_utc": (now - datetime.timedelta(days=2)).isoformat()},
+                {"episode": 81, "topic": "Topic 81", "llm_score": 7.9, "youtube_video_id": "v81", "published_at_utc": (now - datetime.timedelta(days=1)).isoformat()},
+                {"episode": 70, "topic": "Old Topic", "llm_score": 9.0, "youtube_video_id": "v70", "published_at_utc": (now - datetime.timedelta(days=14)).isoformat()},
+            ]
+            scores_f.write_text("\n".join(json.dumps(r) for r in records) + "\n", encoding="utf-8")
+
+            analytics = {"v80": {"averageViewPercentage": 140.0, "views": 800}, "v81": {"averageViewPercentage": 85.0, "views": 120}}
+            ranked = cb.select_top_weekly_episodes(days=7, top_n=8, scores_path=scores_f, analytics_by_video=analytics)
+            self.assertEqual([r["episode"] for r in ranked], [80, 81])  # Old Ep #70 excluded; v80 highest retention first
+
+            # Graceful skip when < 4 clips exist
+            from story_pipeline import self_trainer as st
+            orig_sc = st.EPISODE_SCORES_FILE
+            orig_cb_sc = cb.EPISODE_SCORES_FILE
+            try:
+                cb.EPISODE_SCORES_FILE = scores_f
+                st.EPISODE_SCORES_FILE = scores_f
+                res_skip = cb.build_weekly_compilation(min_clips=4, publish=False, local_out_dir=tmp_path)
+                self.assertEqual(res_skip["status"], "SKIPPED_INSUFFICIENT_CLIPS")
+            finally:
+                cb.EPISODE_SCORES_FILE = orig_cb_sc
+                st.EPISODE_SCORES_FILE = orig_sc
+
+            desc = cb.build_chapter_timestamps_and_description(
+                [
+                    {"part": 1, "topic": "Voyager 1 Reboot", "label": "Part 1: Voyager 1 Reboot", "start_sec": 0.0},
+                    {"part": 2, "topic": "Geminid Meteors", "label": "Part 2: Geminid Meteors", "start_sec": 34.5},
+                ],
+                "Weekly Science Marathon",
+            )
+            self.assertIn("0:00 Part 1: Voyager 1 Reboot", desc)
+            self.assertIn("0:34 Part 2: Geminid Meteors", desc)
+
+            wf_comp = (pathlib.Path(__file__).resolve().parent.parent / ".github" / "workflows" / "weekly_compilation.yml").read_text(encoding="utf-8")
+            self.assertIn("cron: '30 13 * * 0'", wf_comp)
+            self.assertIn("story_pipeline.compilation_builder", wf_comp)
 
 
 if __name__ == "__main__":

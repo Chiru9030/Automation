@@ -29,6 +29,7 @@ import urllib.parse
 import urllib.request
 import concurrent.futures
 import threading
+import uuid
 from pathlib import Path
 
 try:
@@ -256,16 +257,83 @@ def enrich_prompt(base_prompt: str, style_hint: str = "") -> str:
     return f"{sanitized}, {COHESIVE_FILM_SUFFIX}, vertical 9:16 frame"
 
 
+def _encode_multipart_formdata(
+    fields: dict[str, str],
+    files: dict[str, tuple[str, bytes, str]] | None = None,
+) -> tuple[bytes, str]:
+    """Builds RFC-2046 multipart/form-data body without external dependencies."""
+    boundary = f"----AutoShortsFlux2{uuid.uuid4().hex}"
+    chunks: list[bytes] = []
+    for k, v in fields.items():
+        chunks.extend([
+            f"--{boundary}\r\n".encode("ascii"),
+            f'Content-Disposition: form-data; name="{k}"\r\n\r\n'.encode("utf-8"),
+            str(v).encode("utf-8"),
+            b"\r\n",
+        ])
+    for field_name, (filename, data, mime) in (files or {}).items():
+        chunks.extend([
+            f"--{boundary}\r\n".encode("ascii"),
+            f'Content-Disposition: form-data; name="{field_name}"; filename="{filename}"\r\n'.encode("utf-8"),
+            f"Content-Type: {mime}\r\n\r\n".encode("ascii"),
+            data,
+            b"\r\n",
+        ])
+    chunks.append(f"--{boundary}--\r\n".encode("ascii"))
+    return b"".join(chunks), f"multipart/form-data; boundary={boundary}"
+
+
+def _prepare_flux2_reference_bytes(reference_image_path: Path | None) -> bytes | None:
+    """Downscales Scene 1 reference frame <=512px JPEG so FLUX.2 consumes minimal input tiles."""
+    if not reference_image_path or not Path(reference_image_path).exists() or Image is None:
+        return None
+    try:
+        from io import BytesIO
+        with Image.open(reference_image_path) as ref_im:
+            im_rgb = ref_im.convert("RGB")
+            im_rgb.thumbnail((512, 512), Image.Resampling.LANCZOS)
+            buf = BytesIO()
+            im_rgb.save(buf, format="JPEG", quality=90)
+            return buf.getvalue()
+    except Exception as exc:
+        log_recoverable_error("hd_image_engine.flux2_ref_prep", exc)
+        return None
+
+
+def _decode_cf_image_response(endpoint: str, body: bytes, content_type: str, api_token: str) -> bytes | None:
+    req = urllib.request.Request(
+        endpoint,
+        data=body,
+        headers={
+            "Authorization": f"Bearer {api_token}",
+            "Content-Type": content_type,
+            "User-Agent": "AutonomousShortsPipeline/3.0",
+        },
+    )
+    with urllib.request.urlopen(req, timeout=45, context=_SSL_CONTEXT) as resp:
+        ctype = str(resp.headers.get("Content-Type", "")).lower()
+        raw = resp.read()
+    if "application/json" in ctype or raw.lstrip().startswith(b"{"):
+        data = json.loads(raw.decode("utf-8"))
+        b64_img = ((data.get("result") or {}).get("image") or "").strip()
+        return base64.b64decode(b64_img) if b64_img else None
+    return raw or None
+
+
 def generate_cloudflare_flux_hd(
     prompt: str,
     output_path: Path,
     seed: int = 1,
     beat_num: int = 1,
     style_hint: str = "",
+    reference_image_path: Path | None = None,
 ) -> bool:
     """
-    Primary AI image generator via Cloudflare Workers AI (@cf/black-forest-labs/flux-1-schnell).
-    Uses optional CF_ACCOUNT_ID + CF_API_TOKEN free daily Workers AI quota (~10,000 Neurons/day).
+    Primary AI image generator via Cloudflare Workers AI:
+    1) @cf/black-forest-labs/flux-2-klein-4b (multipart/form-data, fixed 4-step, multi-ref Continuity)
+    2) @cf/black-forest-labs/flux-2-dev (multipart/form-data multi-ref fallback)
+    3) @cf/black-forest-labs/flux-1-schnell (JSON 6-step fallback)
+    Uses optional CF_ACCOUNT_ID + CF_API_TOKEN free daily quota (~10,000 Neurons/day).
     """
     global _CF_FLUX_ACTIVE
     account_id = (os.getenv("CF_ACCOUNT_ID") or "").strip().strip("'").strip('"')
@@ -273,52 +341,74 @@ def generate_cloudflare_flux_hd(
     if not _CF_FLUX_ACTIVE or not account_id or not api_token:
         return False
 
-    try:
-        from io import BytesIO
-        enriched = enrich_prompt(prompt, style_hint=style_hint)
-        endpoint = f"https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/run/@cf/black-forest-labs/flux-1-schnell"
-        payload = json.dumps({"prompt": enriched[:480], "steps": 6}).encode("utf-8")
-        req = urllib.request.Request(
-            endpoint,
-            data=payload,
-            headers={
-                "Authorization": f"Bearer {api_token}",
-                "Content-Type": "application/json",
-                "User-Agent": "AutonomousShortsPipeline/2.5",
-            },
-        )
-        with urllib.request.urlopen(req, timeout=35, context=_SSL_CONTEXT) as resp:
-            ctype = str(resp.headers.get("Content-Type", "")).lower()
-            raw = resp.read()
-        if "application/json" in ctype or raw.lstrip().startswith(b"{"):
-            data = json.loads(raw.decode("utf-8"))
-            b64_img = ((data.get("result") or {}).get("image") or "").strip()
-            if not b64_img:
+    from io import BytesIO
+    enriched = enrich_prompt(prompt, style_hint=style_hint)
+    ref_bytes = _prepare_flux2_reference_bytes(reference_image_path) if beat_num != 1 else None
+    flux2_prompt = (
+        f"Maintain exact film lighting palette, color grade, and visual world continuity of image 0; {enriched}"
+        if ref_bytes
+        else enriched
+    )[:480]
+    ref_files = {"input_image_0": ("scene1_ref.jpg", ref_bytes, "image/jpeg")} if ref_bytes else None
+
+    attempts: list[tuple[str, str, str, bytes, str]] = []
+    # FLUX.2 Klein 4B & Dev accept multipart/form-data with native 9:16 portrait dimensions (576x1024 = 4 tiles)
+    klein_body, klein_ct = _encode_multipart_formdata(
+        {"prompt": flux2_prompt, "width": "576", "height": "1024", "seed": str(seed)},
+        files=ref_files,
+    )
+    attempts.append((
+        "flux-2-klein-4b",
+        "CF FLUX.2-klein-4b",
+        f"https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/run/@cf/black-forest-labs/flux-2-klein-4b",
+        klein_body,
+        klein_ct,
+    ))
+    dev_body, dev_ct = _encode_multipart_formdata(
+        {"prompt": flux2_prompt, "width": "576", "height": "1024", "steps": "20", "guidance": "4.0", "seed": str(seed)},
+        files=ref_files,
+    )
+    attempts.append((
+        "flux-2-dev",
+        "CF FLUX.2-dev",
+        f"https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/run/@cf/black-forest-labs/flux-2-dev",
+        dev_body,
+        dev_ct,
+    ))
+    attempts.append((
+        "flux-1-schnell",
+        "CF FLUX.1-schnell",
+        f"https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/run/@cf/black-forest-labs/flux-1-schnell",
+        json.dumps({"prompt": enriched[:480], "steps": 6}).encode("utf-8"),
+        "application/json",
+    ))
+
+    for model_slug, tracker_label, endpoint, body, content_type in attempts:
+        try:
+            img_bytes = _decode_cf_image_response(endpoint, body, content_type, api_token)
+            if not img_bytes or len(img_bytes) < 5_000 or Image is None:
+                continue
+            with Image.open(BytesIO(img_bytes)) as im:
+                im_std = standardize_to_1080x1920(im.convert("RGB"))
+                im_std.save(output_path, "JPEG", quality=95)
+            if output_path.exists() and output_path.stat().st_size > 25_000:
+                meta_src = "cloudflare_flux2" if "flux-2" in model_slug else "cloudflare_flux"
+                _record_image_meta(output_path, meta_src, prompt[:120])
+                ref_note = " +Scene1Ref" if (ref_bytes and "flux-2" in model_slug) else ""
+                log_print(f"[IMAGE-ENGINE] [CF Workers AI {model_slug}{ref_note}] Cohesive 1080x1920 still ready -> {output_path.name}")
+                try:
+                    from story_pipeline.telegram_notifier import RUN_TRACKER
+                    RUN_TRACKER.record_stage_model("Visuals", f"{tracker_label}{ref_note}", is_backup=(model_slug != "flux-2-klein-4b"))
+                except Exception as _exc:
+                    log_recoverable_error("story_pipeline/hd_image_engine.py:cf_flux_tracker", _exc)
+                return True
+        except Exception as exc:
+            err_l = str(exc).lower()
+            if any(c in err_l for c in ("401", "403", "429", "quota")):
+                _CF_FLUX_ACTIVE = False
+                log_recoverable_error(f"hd_image_engine.{model_slug}", exc)
                 return False
-            img_bytes = base64.b64decode(b64_img)
-        else:
-            img_bytes = raw
-
-        if not img_bytes or len(img_bytes) < 5_000 or Image is None:
-            return False
-
-        with Image.open(BytesIO(img_bytes)) as im:
-            im_std = standardize_to_1080x1920(im.convert("RGB"))
-            im_std.save(output_path, "JPEG", quality=95)
-        if output_path.exists() and output_path.stat().st_size > 25_000:
-            _record_image_meta(output_path, "cloudflare_flux", prompt[:120])
-            log_print(f"[IMAGE-ENGINE] [CF Workers AI FLUX.1-schnell] Cohesive 1080x1920 still ready -> {output_path.name}")
-            try:
-                from story_pipeline.telegram_notifier import RUN_TRACKER
-                RUN_TRACKER.record_stage_model("Visuals", "CF FLUX.1-schnell", is_backup=False)
-            except Exception as _exc:
-                log_recoverable_error("story_pipeline/hd_image_engine.py:cf_flux_tracker", _exc)
-            return True
-    except Exception as exc:
-        err_l = str(exc).lower()
-        if any(c in err_l for c in ("401", "403", "429", "quota")):
-            _CF_FLUX_ACTIVE = False
-        log_recoverable_error("hd_image_engine.cf_flux", exc)
+            log_recoverable_error(f"hd_image_engine.{model_slug}", exc)
     return False
 
 
@@ -1047,6 +1137,7 @@ def generate_hd_image(
     search_query: str = "",
     retry_round: int = 0,
     exclude_source: str = "",
+    reference_image_path: Path | None = None,
 ) -> Path:
     """Generates an authentic 9:16 vertical 1080x1920 visual with subject-first routing & failover."""
     output_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1063,9 +1154,16 @@ def generate_hd_image(
     )
     has_unsplash = bool((os.getenv("UNSPLASH_ACCESS_KEY") or "").strip())
 
-    # 2. Primary free-tier AI generator: Cloudflare Workers AI FLUX.1-schnell (cohesive 35mm film stills)
+    # 2. Primary free-tier AI generator: Cloudflare Workers AI FLUX.2-klein-4b / FLUX.2-dev / FLUX.1-schnell
     if not alt_mode:
-        if generate_cloudflare_flux_hd(prompt, output_path, seed=seed + retry_round * 97, beat_num=beat_num, style_hint=style_hint):
+        if generate_cloudflare_flux_hd(
+            prompt,
+            output_path,
+            seed=seed + retry_round * 97,
+            beat_num=beat_num,
+            style_hint=style_hint,
+            reference_image_path=reference_image_path,
+        ):
             return output_path
 
     # 3. Space/astronomy fallback: public NASA imagery (skip if NASA already failed Vision repeatedly on retry)
@@ -1101,7 +1199,12 @@ def generate_hd_image(
     )
 
 
-def _process_single_scene_image(beat: dict, episode_num: int, retry_round: int = 0) -> dict:
+def _process_single_scene_image(
+    beat: dict,
+    episode_num: int,
+    retry_round: int = 0,
+    reference_image_path: Path | None = None,
+) -> dict:
     """Worker to generate, standardize, and audit a single scene visual asset."""
     from story_pipeline.strict_pipeline_auditor import (
         audit_single_visual_asset,
@@ -1151,6 +1254,7 @@ def _process_single_scene_image(beat: dict, episode_num: int, retry_round: int =
                 search_query=search_query,
                 retry_round=retry_round,
                 exclude_source=prev_source if retry_round >= 2 else "",
+                reference_image_path=reference_image_path,
             )
             metrics = audit_single_visual_asset(out_file, prompt=prompt, beat_title=beat_title)
 
@@ -1212,18 +1316,30 @@ def generate_all_beat_images(
     else:
         log_print(f"\n🎨 [Image Engine] Batch-generating {len(beats_to_run)} rapid-cut scene visuals...")
 
-    # Use 2 paced workers for cloud endpoints (lazy SD-Turbo handles its own internal lock safely)
-    max_workers = min(2, max(1, len(beats_to_run)))
-    with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as executor:
-        futures = []
-        for beat in beats_to_run:
-            futures.append(executor.submit(_process_single_scene_image, beat, episode_num, retry_round))
-            time.sleep(0.4)  # 400ms pacing prevents burst rate limiting
+    # Generate Scene 1 first so FLUX.2 multi-reference keeps strict visual continuity across Scenes 2-5
+    scene1_ref_path = PUBLIC_IMAGES_DIR / f"ep_{episode_num}_scene_1.jpg"
+    remaining_beats: list[dict] = []
+    for beat in beats_to_run:
+        b_num = int(beat.get("scene_number") or beat.get("beat_number", 0))
+        if b_num == 1:
+            res1 = _process_single_scene_image(beat, episode_num, retry_round, reference_image_path=None)
+            log_print(f"  ✅ Scene 1/{len(beats)} visual ready -> {res1['image_url']}")
+        else:
+            remaining_beats.append(beat)
 
-        for future in concurrent.futures.as_completed(futures):
-            res_beat = future.result()
-            sc_num = res_beat.get("scene_number") or res_beat.get("beat_number")
-            log_print(f"  ✅ Scene {sc_num}/{len(beats)} visual ready -> {res_beat['image_url']}")
+    if remaining_beats:
+        max_workers = min(2, max(1, len(remaining_beats)))
+        with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as executor:
+            futures = []
+            for beat in remaining_beats:
+                ref = scene1_ref_path if scene1_ref_path.exists() else None
+                futures.append(executor.submit(_process_single_scene_image, beat, episode_num, retry_round, ref))
+                time.sleep(0.4)  # 400ms pacing prevents burst rate limiting
+
+            for future in concurrent.futures.as_completed(futures):
+                res_beat = future.result()
+                sc_num = res_beat.get("scene_number") or res_beat.get("beat_number")
+                log_print(f"  ✅ Scene {sc_num}/{len(beats)} visual ready -> {res_beat['image_url']}")
 
     return beats
 

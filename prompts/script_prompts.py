@@ -43,6 +43,8 @@ EPISODE: #{ep_num}
 
 ═══ REQUIRED FIELDS ═══
 • top_hook_banner: bold headline under 55 characters.
+• title_a: primary YouTube Short title under 82 chars (crisp factual/numeric hook, zero clickbait clichés).
+• title_b: distinct alternate A/B test YouTube Short title under 82 chars (curiosity-gap or stakes-question angle for 24h auto-swap).
 • character_dna: invariant visual subject signature (for science/space/tech stories without a human hero, describe the central recurring subject/environment & palette in >=20 chars instead of inventing a random human).
 • visual_anchor: unified environment + lighting palette across all scenes.
 • For EVERY scene:
@@ -59,6 +61,8 @@ Output JSON only:
 {{
   "episode_title": "...",
   "top_hook_banner": "...",
+  "title_a": "...",
+  "title_b": "...",
   "hook_headline": "VIRAL HOOK 3-4 WORDS",
   "character_dna": "...",
   "visual_anchor": "...",

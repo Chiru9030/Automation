@@ -24,6 +24,7 @@ video-app/out/
 *.mp4
 .remotion/
 .cache/
+cloudflare_cron/.wrangler/
 video-app/public/images/ep_*
 video-app/public/audio/beat_*
 video-app/public/audio/story_bg.wav

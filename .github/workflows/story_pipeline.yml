@@ -180,7 +180,7 @@ jobs:
         with:
           name: story-episode-mp4
           path: video-app/out/**/*.mp4
-          retention-days: 2
+          retention-days: 8
 
       - name: Upload Generated Thumbnail Artifact
         if: always()
@@ -188,7 +188,7 @@ jobs:
         with:
           name: story-thumbnail-jpg
           path: video-app/out/**/*.jpg
-          retention-days: 2
+          retention-days: 4
 
       - name: Prune Stale GitHub Artifacts (Quota Shield)
         if: always()
@@ -211,14 +211,25 @@ jobs:
               out = subprocess.check_output(['gh', 'api', 'repos/${{ github.repository }}/actions/artifacts', '--paginate'], text=True)
               data = json.loads(out)
               artifacts = data.get('artifacts', [])
-              if len(artifacts) > 6:
-                  for art in artifacts[6:]:
-                      run_id = str((art.get('workflow_run') or {}).get('id') or '')
-                      if run_id and run_id in pinned_runs:
-                          continue
-                      art_id = art['id']
-                      subprocess.run(['gh', 'api', '-X', 'DELETE', f'repos/${{ github.repository }}/actions/artifacts/{art_id}'], check=False)
-                      print(f'Purged historical artifact {art_id} ({art.get(\"name\")})')
+              # Retain last 28 story-episode-mp4 artifacts (~7 days for Sunday weekly compilation) & latest 6 thumbnails
+              mp4_seen, thumb_seen = 0, 0
+              for art in artifacts:
+                  name = art.get('name', '')
+                  run_id = str((art.get('workflow_run') or {}).get('id') or '')
+                  keep = bool(run_id and run_id in pinned_runs)
+                  if name == 'story-episode-mp4':
+                      mp4_seen += 1
+                      keep = keep or (mp4_seen <= 28)
+                  elif name == 'story-thumbnail-jpg':
+                      thumb_seen += 1
+                      keep = keep or (thumb_seen <= 6)
+                  else:
+                      keep = True
+                  if keep:
+                      continue
+                  art_id = art['id']
+                  subprocess.run(['gh', 'api', '-X', 'DELETE', f'repos/${{ github.repository }}/actions/artifacts/{art_id}'], check=False)
+                  print(f'Purged historical artifact {art_id} ({name})')
           except Exception as e:
               print(f'Artifact prune note: {e}')
           " || true

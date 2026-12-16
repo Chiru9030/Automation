@@ -15,6 +15,7 @@ import datetime
 import json
 import math
 import re
+import statistics
 from pathlib import Path
 from typing import Any
 
@@ -217,6 +218,9 @@ def record_episode_outcome(
     youtube_video_id: str = "",
     category: str = "",
     hook_headline: str = "",
+    title_a: str = "",
+    title_b: str = "",
+    ab_active_variant: str = "A",
 ) -> None:
     """Records structured episode telemetry and reinforces top-scoring creative patterns."""
     cal = load_calibration()
@@ -240,6 +244,13 @@ def record_episode_outcome(
         entry["category"] = category
     if hook_headline:
         entry["hook_headline"] = hook_headline
+    if title_a:
+        entry["title_a"] = title_a
+    if title_b:
+        entry["title_b"] = title_b
+    if title_a or title_b:
+        entry["ab_active_variant"] = ab_active_variant
+        entry["ab_swapped"] = False
     try:
         EPISODE_SCORES_FILE.parent.mkdir(parents=True, exist_ok=True)
         with open(EPISODE_SCORES_FILE, "a", encoding="utf-8") as fh:
@@ -266,8 +277,11 @@ def attach_youtube_video_id(
     topic: str = "",
     category: str = "",
     hook_headline: str = "",
+    title_a: str = "",
+    title_b: str = "",
+    ab_active_variant: str = "A",
 ) -> None:
-    """Stamps youtube_video_id and published_at_utc onto the matching episode_scores.jsonl record."""
+    """Stamps youtube_video_id, published_at_utc, and A/B titles onto episode_scores.jsonl."""
     if not video_id or not EPISODE_SCORES_FILE.exists():
         return
     try:
@@ -288,10 +302,17 @@ def attach_youtube_video_id(
                     item["category"] = category
                 if hook_headline and not item.get("hook_headline"):
                     item["hook_headline"] = hook_headline
+                if title_a:
+                    item["title_a"] = title_a
+                if title_b:
+                    item["title_b"] = title_b
+                if title_a or title_b:
+                    item["ab_active_variant"] = ab_active_variant
+                    item.setdefault("ab_swapped", False)
                 updated = True
                 break
         if not updated:
-            parsed.append({
+            rec_new = {
                 "timestamp": now_iso,
                 "published_at_utc": now_iso,
                 "episode": episode_num,
@@ -301,7 +322,15 @@ def attach_youtube_video_id(
                 "hook_headline": hook_headline,
                 "verdict": "PASS",
                 "llm_score": 8.0,
-            })
+            }
+            if title_a:
+                rec_new["title_a"] = title_a
+            if title_b:
+                rec_new["title_b"] = title_b
+            if title_a or title_b:
+                rec_new["ab_active_variant"] = ab_active_variant
+                rec_new["ab_swapped"] = False
+            parsed.append(rec_new)
         EPISODE_SCORES_FILE.write_text("\n".join(json.dumps(x) for x in parsed) + "\n", encoding="utf-8")
     except Exception as exc:
         log_recoverable_error("self_trainer.attach_youtube_video_id", exc)
@@ -414,7 +443,12 @@ def analyze_youtube_analytics_rows(
         "best_video_id": records[0]["video_id"],
         "updated_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(),
     }
-    rules["analytics_summary"] = summary
+    rules["analytics_summary"] = dict(summary)
+    summary["video_metrics"] = {
+        rec["video_id"]: {"views": rec["views"], "averageViewPercentage": rec["avg_pct"]}
+        for rec in records
+        if rec.get("video_id")
+    }
 
     existing_wins = [w for w in rules.get("winning_patterns", []) if "Emulate high-retention Short" not in w]
     rules["winning_patterns"] = (existing_wins + top_hooks[:2])[-6:]
@@ -544,3 +578,178 @@ def sync_youtube_analytics_feedback(
         else:
             log_recoverable_error("self_trainer.sync_youtube_analytics", exc)
         return None
+
+
+def optimize_ab_titles_24h(
+    token_path: Path | None = None,
+    min_age_hours: float = 24.0,
+    max_age_hours: float = 48.0,
+    max_swaps: int = 2,
+) -> list[dict[str, Any]]:
+    """
+    24–48h automated A/B Title Optimizer:
+    Checks Shorts published 24–48h ago; if views < channel rolling median and `title_b` hasn't
+    been swapped in yet, updates the video title via `youtube.videos().update(...)` (50 quota units)
+    and logs outcomes in `learned_rules.json` + `episode_scores.jsonl`.
+    """
+    if not EPISODE_SCORES_FILE.exists():
+        return []
+    tok_p = token_path or (BASE_DIR / "youtube_tokens.json")
+    if not tok_p.exists():
+        return []
+
+    try:
+        entries = [
+            json.loads(ln)
+            for ln in EPISODE_SCORES_FILE.read_text(encoding="utf-8", errors="ignore").splitlines()
+            if ln.strip()
+        ]
+    except Exception as exc:
+        log_recoverable_error("self_trainer.ab_read_scores", exc)
+        return []
+
+    now_utc = datetime.datetime.now(datetime.timezone.utc)
+    recent_vids: list[str] = []
+    candidates: list[dict[str, Any]] = []
+    followups: list[dict[str, Any]] = []
+
+    for item in entries:
+        vid = str(item.get("youtube_video_id") or "").strip()
+        if not vid:
+            continue
+        if vid not in recent_vids:
+            recent_vids.append(vid)
+        pub_dt = _parse_utc_iso(item.get("published_at_utc") or item.get("timestamp"))
+        if not pub_dt:
+            continue
+        age_h = (now_utc - pub_dt).total_seconds() / 3600.0
+        t_a = str(item.get("title_a") or "").strip()
+        t_b = str(item.get("title_b") or "").strip()
+        if item.get("ab_swapped") and not item.get("ab_outcome_logged") and age_h >= max_age_hours:
+            followups.append(item)
+        elif (
+            min_age_hours <= age_h <= max_age_hours
+            and not item.get("ab_swapped")
+            and t_b
+            and t_b.lower() != t_a.lower()
+        ):
+            candidates.append(item)
+
+    if not candidates and not followups:
+        return []
+
+    try:
+        from google.oauth2.credentials import Credentials
+        from googleapiclient.discovery import build
+        from story_pipeline.quota_planner import can_afford_youtube_units, record_youtube_api_units
+
+        creds = Credentials.from_authorized_user_file(str(tok_p))
+        scopes = set(creds.scopes or [])
+        if scopes and not ({"https://www.googleapis.com/auth/youtube.force-ssl", "https://www.googleapis.com/auth/youtube"} & scopes):
+            log_print("ℹ️ [A/B Title Optimizer] Skipping 24h title check (token lacks youtube.force-ssl write scope).")
+            return []
+
+        youtube = build("youtube", "v3", credentials=creds)
+        query_ids = list(dict.fromkeys(recent_vids[-25:] + [str(c["youtube_video_id"]) for c in candidates]))[:25]
+        v_resp = youtube.videos().list(part="snippet,statistics", id=",".join(query_ids)).execute()
+        if can_afford_youtube_units(1):
+            record_youtube_api_units(1)
+    except Exception as exc:
+        err_txt = " ".join(str(exc).split())
+        if any(k in err_txt.lower() for k in ("403", "401", "forbidden", "insufficient", "unauthorized")):
+            log_print(f"ℹ️ [A/B Title Optimizer] Skipping 24h title check ({err_txt[:220]}).")
+        else:
+            log_recoverable_error("self_trainer.ab_title_optimizer", exc)
+        return []
+
+    items_by_id = {str(it.get("id", "")): it for it in (v_resp.get("items") or []) if it.get("id")}
+    view_counts = [
+        int((it.get("statistics") or {}).get("viewCount") or 0)
+        for it in items_by_id.values()
+        if (it.get("statistics") or {}).get("viewCount") is not None
+    ]
+    if not view_counts:
+        return []
+    channel_median = float(statistics.median(view_counts))
+
+    swaps_done: list[dict[str, Any]] = []
+    dirty_scores = False
+    rules = load_learned_rules()
+    ab_history = list(rules.get("ab_title_history") or [])
+
+    for f_item in followups:
+        vid = str(f_item.get("youtube_video_id") or "")
+        yt_it = items_by_id.get(vid)
+        if not yt_it:
+            continue
+        final_views = int((yt_it.get("statistics") or {}).get("viewCount") or 0)
+        views_before = int(f_item.get("ab_views_at_swap") or 0)
+        gain = final_views - views_before
+        verdict = "B_LIFTED" if final_views >= channel_median else "BELOW_MEDIAN"
+        f_item["ab_outcome_logged"] = True
+        f_item["ab_post_swap_views"] = final_views
+        f_item["ab_verdict"] = verdict
+        dirty_scores = True
+        for h_rec in ab_history:
+            if h_rec.get("video_id") == vid:
+                h_rec["post_swap_views"] = final_views
+                h_rec["view_delta"] = gain
+                h_rec["verdict"] = verdict
+
+    for cand in candidates:
+        if len(swaps_done) >= max_swaps:
+            break
+        vid = str(cand.get("youtube_video_id") or "")
+        yt_it = items_by_id.get(vid)
+        if not yt_it:
+            continue
+        views = int((yt_it.get("statistics") or {}).get("viewCount") or 0)
+        if views >= channel_median:
+            log_print(f"✅ [A/B Title Optimizer] Ep #{cand.get('episode')} ({vid}) performing above median ({views} >= {channel_median:.0f}); keeping Title A.")
+            continue
+        if not can_afford_youtube_units(50):
+            log_print("⚠️ [A/B Title Optimizer] Skipping videos().update (insufficient remaining daily YouTube quota).")
+            break
+
+        snip = dict(yt_it.get("snippet") or {})
+        new_title = str(cand.get("title_b") or "").strip()[:95]
+        if not new_title or new_title == snip.get("title"):
+            continue
+        snip["title"] = new_title
+        try:
+            youtube.videos().update(part="snippet", body={"id": vid, "snippet": snip}).execute()
+            record_youtube_api_units(50)
+            cand["ab_swapped"] = True
+            cand["ab_active_variant"] = "B"
+            cand["ab_swapped_utc"] = now_utc.isoformat()
+            cand["ab_views_at_swap"] = views
+            cand["ab_median_at_swap"] = round(channel_median, 1)
+            dirty_scores = True
+            outcome = {
+                "episode": cand.get("episode"),
+                "video_id": vid,
+                "title_a": cand.get("title_a"),
+                "title_b": new_title,
+                "views_at_swap": views,
+                "channel_median": round(channel_median, 1),
+                "swapped_utc": cand["ab_swapped_utc"],
+                "verdict": "SWAPPED_TO_B",
+            }
+            ab_history.append(outcome)
+            swaps_done.append(outcome)
+            log_print(
+                f"🔁 [A/B Title Optimizer] Swapped Ep #{cand.get('episode')} ({vid}) to Title B "
+                f"({views} < median {channel_median:.0f}): '{new_title}'"
+            )
+        except Exception as exc_upd:
+            log_recoverable_error("self_trainer.ab_videos_update", exc_upd)
+
+    if dirty_scores:
+        try:
+            EPISODE_SCORES_FILE.write_text("\n".join(json.dumps(x) for x in entries) + "\n", encoding="utf-8")
+        except Exception as exc_w:
+            log_recoverable_error("self_trainer.ab_write_scores", exc_w)
+        rules["ab_title_history"] = ab_history[-25:]
+        save_learned_rules(rules)
+
+    return swaps_done

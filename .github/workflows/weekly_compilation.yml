@@ -1,0 +1,104 @@
+name: Weekly Best-Of Compilation
+
+on:
+  schedule:
+    # Runs every Sunday at 13:30 UTC (~7:00 PM IST)
+    - cron: '30 13 * * 0'
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: 'Publish weekly compilation directly to YouTube'
+        type: boolean
+        required: false
+        default: true
+      min_clips:
+        description: 'Minimum Short MP4 clips required (skips cleanly below threshold)'
+        required: false
+        default: '4'
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  compile-weekly:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v7
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+
+      - name: Ensure FFmpeg & System Fonts
+        run: |
+          if ! command -v ffmpeg >/dev/null 2>&1 || ! command -v ffprobe >/dev/null 2>&1; then
+            sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+          fi
+          sudo apt-get install -y --no-install-recommends fonts-liberation fonts-dejavu-core || true
+
+      - name: Install Python Requirements
+        run: |
+          pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Unpack YouTube OAuth Tokens (If provided)
+        env:
+          YOUTUBE_TOKENS_SECRET: ${{ secrets.YOUTUBE_TOKENS }}
+        run: |
+          python3 - <<'PY'
+          import base64, json, os
+          from pathlib import Path
+          yt_raw = (os.getenv("YOUTUBE_TOKENS_SECRET") or "").strip()
+          if yt_raw:
+              parsed = None
+              for cand in (yt_raw, base64.b64decode(yt_raw).decode("utf-8", errors="ignore").strip()):
+                  try:
+                      parsed = json.loads(cand)
+                      break
+                  except Exception:
+                      pass
+              if isinstance(parsed, dict):
+                  Path("youtube_tokens.json").write_text(json.dumps(parsed), encoding="utf-8")
+                  print("✅ Configured YouTube OAuth JSON for weekly compilation")
+          PY
+
+      - name: Build & Publish Weekly Best-Of Compilation
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PUBLISH_COMPILATION: ${{ github.event.inputs.publish || 'true' }}
+          COMPILATION_MIN_CLIPS: ${{ github.event.inputs.min_clips || '4' }}
+          YOUTUBE_DAILY_QUOTA_UNITS: ${{ secrets.YOUTUBE_DAILY_QUOTA_UNITS || '10000' }}
+          YOUTUBE_DAILY_MAX_UPLOADS: ${{ secrets.YOUTUBE_DAILY_MAX_UPLOADS || '10' }}
+          YOUTUBE_PRIVACY_STATUS: "public"
+          SKIP_CUSTOM_THUMBNAILS: "true"
+          PYTHONUNBUFFERED: "1"
+        run: |
+          python3 -m story_pipeline.compilation_builder
+
+      - name: Upload Weekly Compilation Artifact
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: weekly-compilation-mp4
+          path: video-app/out/weekly_compilation_*.mp4
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Commit Updated Quota State
+        if: always()
+        run: |
+          git config --global user.name "Story Automation Bot"
+          git config --global user.email "bot@storypipeline.internal"
+          git add story_pipeline/quota_state.json 2>/dev/null || true
+          git commit -m "Auto: record weekly compilation quota state [skip ci]" || echo "No changes to commit"
+          git push origin main || echo "⚠️ Git push skipped"

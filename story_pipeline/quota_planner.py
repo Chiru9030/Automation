@@ -155,6 +155,24 @@ def mark_youtube_quota_exhausted() -> dict[str, Any]:
     return state
 
 
+def can_afford_youtube_units(units: int) -> bool:
+    """Checks whether remaining daily YouTube quota cleanly covers an optional API call."""
+    state = load_quota_state()
+    if state.get("youtube_quota_exhausted_today"):
+        return False
+    limit = int(state.get("youtube_daily_quota_limit", 10000))
+    used = int(state.get("youtube_units_today", 0))
+    return (limit - used) >= max(0, int(units))
+
+
+def record_youtube_api_units(units: int) -> dict[str, Any]:
+    """Records arbitrary YouTube Data API unit spend (e.g., 50 units for videos.update)."""
+    state = load_quota_state()
+    state["youtube_units_today"] = int(state.get("youtube_units_today", 0)) + max(0, int(units))
+    save_quota_state(state)
+    return state
+
+
 def record_render_stats(i2v_count: int = 0, t2v_count: int = 0, parallax_count: int = 0) -> dict[str, Any]:
     state = load_quota_state()
     state["monthly_episodes_rendered"] = int(state.get("monthly_episodes_rendered", 0)) + 1

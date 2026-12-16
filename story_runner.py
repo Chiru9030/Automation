@@ -70,6 +70,7 @@ from story_pipeline.self_trainer import (
     attach_youtube_video_id,
     learn_from_rejection,
     load_learned_rules,
+    optimize_ab_titles_24h,
     record_episode_outcome,
     sync_youtube_analytics_feedback,
 )
@@ -175,7 +176,46 @@ def render_with_remotion(cmd: list, cwd: str, out_file: Path) -> bool:
     return False
 
 
-PIPELINE_VERSION = "v2.5.0"
+PIPELINE_VERSION = "v3.0.0"
+
+
+def _normalize_ab_title(raw_title: str, ep_num: int, fallback: str) -> str:
+    """Normalizes candidate Short title to <=95 chars cleanly with #shorts suffix."""
+    base = (raw_title or "").strip() or fallback
+    suffix = f" (Ep {ep_num}) #shorts"
+    if "#shorts" in base.lower():
+        if len(base) <= 95:
+            return base
+        clean_core = re.sub(r"#shorts\b", "", base, flags=re.IGNORECASE).strip(" -|:")
+        return f"{_clip_words(clean_core, 85)} #shorts"[:95]
+    max_body = 94 - len(suffix)
+    return f"{_clip_words(base, max_body)}{suffix}"[:95]
+
+
+def _resolve_ab_title_pair(chapter_title: str, ep_num: int, script_data: dict) -> tuple[str, str]:
+    """Returns distinct (title_a, title_b) pair, preferring LLM A/B titles with clean fallbacks."""
+    clean_concept = re.sub(
+        r"^(?:What happens if you(?: accidentally)?|What happens if|What if you(?: accidentally)?|What if)\s+",
+        "",
+        chapter_title,
+        flags=re.IGNORECASE,
+    ).strip("?!. ")
+    clean_concept = (clean_concept[:1].upper() + clean_concept[1:]) if clean_concept else chapter_title
+    suffix = f" (Ep {ep_num}) #shorts"
+    short_chapter = _clip_words(chapter_title, 94 - len(suffix))
+    short_truth = _clip_words(clean_concept, 94 - len("The Shocking Truth: ") - len(suffix))
+    fallback_a = f"{short_chapter}{suffix}"[:95]
+    fallback_b = f"The Shocking Truth: {short_truth}{suffix}"[:95]
+
+    raw_a = str(script_data.get("title_a") or "").strip()
+    raw_b = str(script_data.get("title_b") or "").strip()
+    title_a = _normalize_ab_title(raw_a, ep_num, fallback_a) if raw_a else fallback_a
+    title_b = _normalize_ab_title(raw_b, ep_num, fallback_b) if raw_b else fallback_b
+    if title_b.lower() == title_a.lower():
+        alt_inside = _clip_words(clean_concept, 94 - len("Inside: ") - len(suffix))
+        title_b = f"Inside: {alt_inside}{suffix}"[:95]
+    return title_a, title_b
+
 
 def process_next_story(custom_topic: str | None = None, publish: bool = True) -> dict:
     RUN_TRACKER.reset()
@@ -184,6 +224,8 @@ def process_next_story(custom_topic: str | None = None, publish: bool = True) ->
     log_print("==================================================================")
     auto_heal_pipeline_state()
     sync_youtube_analytics_feedback()
+    if publish:
+        optimize_ab_titles_24h()
     print_daily_monthly_budget_banner()
 
     current_stage = "Stage 1: Trending News Viral Topic Generator"
@@ -584,6 +626,9 @@ def process_next_story(custom_topic: str | None = None, publish: bool = True) ->
             notify_zero_upload_blocked(episode_num=ep_num, title=chapter_title, reason=str(audit_err))
             raise
 
+        # Build A/B titles early so both outcome telemetry and history capture title_a + title_b
+        title_a, title_b = _resolve_ab_title_pair(chapter_title, ep_num, script_data)
+
         # Persist Self-Training outcome & Video Render Stats
         record_episode_outcome(
             episode_num=ep_num,
@@ -592,6 +637,9 @@ def process_next_story(custom_topic: str | None = None, publish: bool = True) ->
             audit_verdict="PASS",
             gates={"script": "PASS", "critic": f"{llm_eval_score:.2f}", "video": f"I2V={video_stats.get('i2v', 0)},T2V={video_stats.get('t2v', 0)},Parallax={video_stats.get('parallax', 0)}", "sync": "PASS"},
             video_stats=video_stats,
+            title_a=title_a,
+            title_b=title_b,
+            ab_active_variant="A",
         )
         record_render_stats(
             i2v_count=video_stats.get("i2v", 0),
@@ -631,34 +679,15 @@ def process_next_story(custom_topic: str | None = None, publish: bool = True) ->
         # -------------------------------------------------------------
         current_stage = "Stage 7: Multi-Platform Publishing"
         
-        # High-CTR Title A/B/C Split-Testing Suite (Strictly <= 95 characters for YouTube API compliance)
-        clean_concept = re.sub(
-            r"^(?:What happens if you(?: accidentally)?|What happens if|What if you(?: accidentally)?|What if)\s+",
-            "",
-            chapter_title,
-            flags=re.IGNORECASE,
-        ).strip("?!. ")
-        clean_concept = (clean_concept[:1].upper() + clean_concept[1:]) if clean_concept else chapter_title
-        suffix = f" (Ep {ep_num}) #shorts"
-        short_chapter = _clip_words(chapter_title, 94 - len(suffix))
-        short_truth = _clip_words(clean_concept, 94 - len("The Shocking Truth: ") - len(suffix))
-        short_inside = _clip_words(clean_concept, 94 - len("Inside: ") - len(suffix))
-        title_variants = [
-            f"{short_chapter}{suffix}"[:95],
-            f"The Shocking Truth: {short_truth}{suffix}"[:95],
-            f"Inside: {short_inside}{suffix}"[:95],
-        ]
-        variant_labels = ["VARIANT_A (Direct Hook)", "VARIANT_B (Revelation)", "VARIANT_C (Deep Dive)"]
-        chosen_title_idx = ep_num % len(title_variants)
-        yt_title = title_variants[chosen_title_idx]
-        log_print(f"🎯 Selected Production Title Split-Test: {variant_labels[chosen_title_idx]} -> '{yt_title}'")
+        # Automated 24h A/B Title Suite (publish Variant A, hold Variant B for 24-48h auto-swap)
+        yt_title = title_a
+        log_print(f"🎯 Title A/B Suite: [A Active] '{title_a}' | [B Standby] '{title_b}'")
         script_data["title_suite"] = {
-            "variant_a": title_variants[0],
-            "variant_b": title_variants[1],
-            "variant_c": title_variants[2],
-            "selected": variant_labels[chosen_title_idx],
+            "title_a": title_a,
+            "title_b": title_b,
+            "selected": "TITLE_A",
         }
-        RUN_TRACKER.set_model_used("Title Variant", variant_labels[chosen_title_idx])
+        RUN_TRACKER.set_model_used("Title Variant", "TITLE_A (24h A/B)")
 
         full_text = " ".join([b["narration"] for b in beats])
 
@@ -780,12 +809,23 @@ def process_next_story(custom_topic: str | None = None, publish: bool = True) ->
 
             record_youtube_upload(used_thumbnail=(Path(thumb_path).exists() and use_custom_thumbnails()), used_comment=allow_comment)
             vid_m = re.search(r"Video ID:\s*([a-zA-Z0-9_-]+)", yt_res)
-            if vid_m:
-                attach_youtube_video_id(ep_num, vid_m.group(1), topic=chapter_title, category=genre, hook_headline=hook_hl)
+            published_vid_id = vid_m.group(1) if vid_m else ""
+            if published_vid_id:
+                attach_youtube_video_id(
+                    ep_num,
+                    published_vid_id,
+                    topic=chapter_title,
+                    category=genre,
+                    hook_headline=hook_hl,
+                    title_a=title_a,
+                    title_b=title_b,
+                    ab_active_variant="A",
+                )
             ig_res = upload_to_instagram(str(out_mp4), ig_caption)
             log_print(f"Instagram: {ig_res}")
         else:
             log_print("\n🧪 [Sample Mode Active] Video rendered & certified locally. Social publishing skipped.")
+            published_vid_id = ""
             yt_res = "[LOCAL SAMPLE] Video generated locally, upload skipped."
             ig_res = "[LOCAL SAMPLE] Video generated locally, upload skipped."
 
@@ -801,6 +841,16 @@ def process_next_story(custom_topic: str | None = None, publish: bool = True) ->
         topics = history.get("generated_topics", [])
         topics.append(chapter_title)
         history["used_topics"] = list(set(history.get("used_topics", []) + [chapter_title]))
+        ab_hist = list(history.get("ab_titles") or [])
+        ab_hist.append({
+            "episode": ep_num,
+            "topic": chapter_title,
+            "video_id": published_vid_id,
+            "title_a": title_a,
+            "title_b": title_b,
+            "active_variant": "A",
+        })
+        history["ab_titles"] = ab_hist[-30:]
         save_history(history)
 
         # -------------------------------------------------------------
