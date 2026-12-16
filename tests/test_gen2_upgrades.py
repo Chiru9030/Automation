@@ -1403,6 +1403,35 @@ class Gen2UpgradeTests(unittest.TestCase):
         self.assertIn("async scheduled(", worker_txt)
         self.assertIn("cron: '53 23 * * *'", wf_txt)
 
+    def test_i2v_no_person_guard_and_numeric_script_prompt(self) -> None:
+        from prompts.script_prompts import CINEMATIC_SCRIPT_USER
+        from story_pipeline.neural_audio_engine import normalize_text_for_tts
+        from story_pipeline.text_to_video_engine import _build_video_prompt
+
+        guard = "no people, no characters, subtle smooth camera push-in only, steady lighting"
+        hw_scene = {
+            "video_prompt": "Server rack indicator lights blink steadily while red ceiling strips pulse",
+            "image_source": "cloudflare_flux",
+            "camera_motion": "smooth-zoom-in",
+        }
+        p_hw_i2v = _build_video_prompt(hw_scene, is_t2v=False)
+        self.assertIn(guard, p_hw_i2v)
+        p_hw_t2v = _build_video_prompt(hw_scene, is_t2v=True)
+        self.assertNotIn(guard, p_hw_t2v)
+
+        human_scene = {
+            "video_prompt": "Astronaut floats outside sunlit orbital station module",
+            "image_source": "cloudflare_flux",
+            "camera_motion": "smooth-zoom-in",
+        }
+        self.assertNotIn("no people", _build_video_prompt(human_scene, is_t2v=False))
+
+        self.assertIn("$7.4 billion", CINEMATIC_SCRIPT_USER)
+        self.assertIn("NEVER spell them out in words", CINEMATIC_SCRIPT_USER)
+        spoken, mapping = normalize_text_for_tts("Hackers stole $7.4 billion.")
+        self.assertIn("$7.4", spoken)
+        self.assertEqual([orig for orig, _ in mapping], ["Hackers", "stole", "$7.4", "billion."])
+
 
 if __name__ == "__main__":
     unittest.main()

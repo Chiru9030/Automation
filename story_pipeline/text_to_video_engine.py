@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import ssl
 import subprocess
@@ -112,28 +113,46 @@ def _clean_secret(name: str) -> str:
     return (os.getenv(name) or "").strip().strip("'").strip('"')
 
 
+_I2V_PERSON_RE = re.compile(
+    r"\b(?:person|people|human|humans|man|men|woman|women|boy|girl|astronaut|scientist|"
+    r"engineer|researcher|doctor|pilot|driver|rider|soldier|child|children|crowd|"
+    r"portrait|character|protagonist|figure|someone|face|faces|hand|hands)\b",
+    re.IGNORECASE,
+)
+_I2V_NO_PERSON_GUARD = "no people, no characters, subtle smooth camera push-in only, steady lighting"
+
+
 def _build_video_prompt(scene: dict, is_t2v: bool = True) -> str:
     motion = scene.get("camera_motion", "smooth-zoom-in")
     cam_desc = CAMERA_MOTION_MAP.get(motion, CAMERA_MOTION_MAP["smooth-zoom-in"])
-    if not is_t2v:
-        grounded_motion = (scene.get("i2v_motion_prompt") or "").strip()
-        if grounded_motion:
-            return (
-                f"{grounded_motion.rstrip('.')}, {cam_desc}, "
-                "preserve exact visible subjects and composition, subtle realistic motion only, zero morphing, no added people or faces"
-            )
-        if scene.get("image_source") in ("unsplash", "nasa", "openverse"):
-            subject = (scene.get("image_caption") or scene.get("search_query") or "the scene")[:110]
-            return (
-                f"Subtle continuous natural motion matching {subject}, {cam_desc}, "
-                "preserve exact photographic scene and composition, zero morphing, no added characters or faces"
-            )
-    base = (
+    default_base = (
         scene.get("video_prompt")
         or scene.get("visual_prompt")
         or f"{scene.get('narration', '')[:110]}, cinematic scene"
     )
-    return f"{base.rstrip('.')}, {cam_desc}, {VIDEO_MASTER_SUFFIX}"
+    if is_t2v:
+        return f"{default_base.rstrip('.')}, {cam_desc}, {VIDEO_MASTER_SUFFIX}"
+
+    grounded_motion = (scene.get("i2v_motion_prompt") or "").strip()
+    if grounded_motion:
+        base_subject = grounded_motion
+        prompt = (
+            f"{grounded_motion.rstrip('.')}, {cam_desc}, "
+            "preserve exact visible subjects and composition, subtle realistic motion only, zero morphing"
+        )
+    elif scene.get("image_source") in ("unsplash", "nasa", "openverse"):
+        base_subject = (scene.get("image_caption") or scene.get("search_query") or "the scene")[:110]
+        prompt = (
+            f"Subtle continuous natural motion matching {base_subject}, {cam_desc}, "
+            "preserve exact photographic scene and composition, zero morphing"
+        )
+    else:
+        base_subject = default_base
+        prompt = f"{default_base.rstrip('.')}, {cam_desc}, {VIDEO_MASTER_SUFFIX}"
+
+    if not _I2V_PERSON_RE.search(base_subject):
+        prompt = f"{prompt}, {_I2V_NO_PERSON_GUARD}"
+    return prompt
 
 
 def _probe_duration(video_path: Path) -> float:

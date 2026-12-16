@@ -32,9 +32,10 @@ EPISODE: #{ep_num}
 4. Vary your opening style dynamically — start mid-action or with a startling fact/measurement ("Right now, deep beneath...", "A single gram of...", "Scientists just caught...", "Four seconds after...").
 5. CONCRETE SPECIFICITY & BAN VAGUE FLUFF: Anchor the story in exact verifiable facts, numbers, dates, specs, and causal mechanisms from REAL-WORLD NEWS CONTEXT & HOOK PREMISE. NEVER use filler clichés like "rewrote the laws of physics", "shattered everything we knew", or "deadliest war is won through comments".
 6. Loop & Grammar Rule: EVERY scene — especially the final scene — MUST be 100% grammatically complete sentences ending cleanly with `.` or `?`. Never cut off mid-sentence. End with a razor-sharp twist that thematically echoes Scene 1.
+7. Numeric Figures Rule: ALWAYS write numbers and currency using digits across ALL scenes (e.g. "$7.4 billion", "122,000 km/h", "6,000", "25%") — NEVER spell them out in words like "Seven point four billion" so kinetic captions stay punchy on screen while Kokoro reads them cleanly.
 
 ═══ NARRATIVE ARC ═══
-• Scene 1 — The Hook (12–20 words): scroll-stopping opening with explicit numerical digits (0-9, e.g. '6,000', NEVER spell out numbers in words!) OR ending cleanly with '?' or '!' (zero bland declarative sentences).
+• Scene 1 — The Hook (12–20 words): scroll-stopping opening with explicit numerical digits (0-9, e.g. '6,000' or '$7.4 billion', NEVER spell out numbers in words!) OR ending cleanly with '?' or '!' (zero bland declarative sentences).
 • Scene 2 — Beneath the Surface (16–22 words): concrete mechanism, scale, or hidden reality behind the headline.
 • Scene 3 — The Turning Point (16–22 words): surprising bottleneck, conflict, or verified consequence faithful to the subject domain.
 • Scene 4 — High-Stakes Impact (16–22 words): real-world stakes for technology, science, or human behavior (ONLY mention physical/atmospheric disaster if the topic itself is physics/cosmos).
