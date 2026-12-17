@@ -49,6 +49,7 @@ from prompts.video_prompts import (
     DEFAULT_SCENE_DURATION,
 )
 from story_pipeline.structured_log import log_print, log_recoverable_error
+from story_pipeline.strict_auditor_v2 import check_frame_luminance, check_video_blank_frames
 
 try:
     import certifi
@@ -193,12 +194,14 @@ def _verify_ai_motion(video_path: Path, min_diff: float = 3.0) -> bool:
         frames = sorted(tmp_dir.glob("*.jpg"))
         if len(frames) < 2:
             return False
+        for fp in frames:
+            ok_lum, lum = check_frame_luminance(fp)
+            if not ok_lum:
+                log_print(f"  ⚠️ [VideoEngine] Rejected blank/corrupted frame in {video_path.name} ({fp.name}, lum={lum:.1f})")
+                return False
         diffs: list[float] = []
         with Image.open(frames[0]) as f0_img:
             f0 = f0_img.convert("L")
-            mean_lum = ImageStat.Stat(f0).mean[0]
-            if mean_lum < 4.0 or mean_lum > 251.0:
-                return False
             for fp in frames[1:]:
                 with Image.open(fp) as fk_img:
                     fk = fk_img.convert("L")
@@ -314,8 +317,12 @@ def _normalize_and_extend_to_duration(input_path: Path, output_path: Path, targe
 
 
 def _audit_broll_clip_vision(clip_path: Path, scene: dict, tag: str) -> bool:
-    """Extracts 1 midpoint frame from B-roll video and verifies subject match via Gate3-Vision."""
+    """Checks start/midpoint/end luminance and verifies B-roll subject match via Gate3-Vision."""
     if not clip_path.exists():
+        return False
+    blank_ok, blank_reason = check_video_blank_frames(clip_path)
+    if not blank_ok:
+        log_print(f"  ⚠️ [Stage 4 B-Roll Blank Reject] {tag} rejected '{clip_path.name}': {blank_reason} — falling back.")
         return False
     mid_sec = max(0.2, _probe_duration(clip_path) * 0.5)
     mid_jpg = clip_path.with_suffix(".broll_mid.jpg")
@@ -752,8 +759,37 @@ def _try_nvidia_cosmos(prompt: str, target_duration: float, output_path: Path) -
 
 
 # ─── TIER 4B: ZERO-KEY NASA / WIKIMEDIA PUBLIC VIDEO & OPTIONAL STOCK B-ROLL ──
+def _compute_broll_slice_window(src_dur: float, slice_sec: float) -> tuple[float, float]:
+    """
+    Computes (start_sec, take_sec) while trimming 0.5–1.0s fade-in/out margins so
+    black B-roll bumpers at clip heads/tails are skipped prior to validation.
+    """
+    desired_take = max(5.0, min(float(slice_sec) + 1.0, 11.0))
+    if src_dur <= 0.0:
+        return 0.75, desired_take
+    if src_dur < 1.8:
+        return 0.0, src_dur
+
+    if src_dur >= desired_take + 2.0:
+        if src_dur > slice_sec + 12.0:
+            start_sec = min(10.0, max(1.0, src_dur * 0.2))
+        else:
+            start_sec = min(4.0, max(0.85, (src_dur - desired_take) * 0.5))
+        max_safe_take = max(2.5, src_dur - start_sec - 0.85)
+        take_sec = min(desired_take, max_safe_take)
+    elif src_dur >= 2.8:
+        margin = min(0.85, max(0.5, (src_dur - 1.8) * 0.5))
+        start_sec = margin
+        take_sec = max(1.5, src_dur - (2.0 * margin))
+    else:
+        margin = min(0.5, max(0.25, (src_dur - 1.5) * 0.4))
+        start_sec = margin
+        take_sec = max(1.5, src_dur - (2.0 * margin))
+    return round(start_sec, 3), round(take_sec, 3)
+
+
 def _stream_remote_clip_slice(media_url: str, tmp_path: Path, slice_sec: float = 8.0) -> bool:
-    """Downloads a bounded clip via Python SSL (avoiding Linux ffmpeg HTTPS segfaults) then slices locally."""
+    """Downloads a bounded clip via Python SSL, trims fade margins, and verifies zero blank frames."""
     raw_dl = tmp_path.with_suffix(".dl.bin")
     try:
         req = urllib.request.Request(media_url, headers={"User-Agent": HEADERS_JSON["User-Agent"]})
@@ -770,21 +806,25 @@ def _stream_remote_clip_slice(media_url: str, tmp_path: Path, slice_sec: float =
         if not raw_dl.exists() or raw_dl.stat().st_size < 40_000:
             return False
         src_dur = _probe_duration(raw_dl)
-        if src_dur > slice_sec + 12.0:
-            start_at = str(min(10, int(src_dur * 0.2)))
-        elif src_dur > slice_sec + 6.0:
-            start_at = "4"
-        else:
-            start_at = "0"
+        start_sec, take_sec = _compute_broll_slice_window(src_dur, slice_sec)
+        if take_sec < 1.5:
+            return False
         cmd = [
-            "ffmpeg", "-y", "-ss", start_at, "-t", f"{max(5.0, min(slice_sec + 1.0, 11.0)):.2f}",
+            "ffmpeg", "-y", "-ss", f"{start_sec:.3f}", "-t", f"{take_sec:.3f}",
             "-i", str(raw_dl),
             "-vf", "scale=1080:-2:flags=lanczos",
             "-c:v", "libx264", "-preset", "ultrafast", "-crf", "22", "-an",
             str(tmp_path),
         ]
         subprocess.run(cmd, check=True, capture_output=True, timeout=35)
-        return tmp_path.exists() and tmp_path.stat().st_size > 40_000
+        if not tmp_path.exists() or tmp_path.stat().st_size <= 40_000:
+            return False
+        blank_ok, blank_reason = check_video_blank_frames(tmp_path)
+        if not blank_ok:
+            log_print(f"  ⚠️ [Stage 4 B-Roll Blank Reject] Skipping remote B-roll slice: {blank_reason}")
+            tmp_path.unlink(missing_ok=True)
+            return False
+        return True
     except Exception as exc:
         log_recoverable_error("text_to_video_engine.stream_slice", exc)
         return False

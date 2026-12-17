@@ -39,7 +39,9 @@ _YOUTUBE_MASTER_BASE_VIDEO_FLAGS = [
     "-color_trc", "bt709",
     "-movflags", "+faststart",
 ]
-YOUTUBE_MASTER_VIDEO_FLAGS = [*_YOUTUBE_MASTER_BASE_VIDEO_FLAGS, "-crf", "17", "-preset", "medium"]
+YOUTUBE_MASTER_VIDEO_FLAGS = [
+    *_YOUTUBE_MASTER_BASE_VIDEO_FLAGS, "-crf", "17", "-maxrate", "12M", "-bufsize", "24M", "-preset", "medium"
+]
 YOUTUBE_MASTER_AUDIO_FLAGS = ["-c:a", "aac", "-b:a", "384k", "-ar", "48000"]
 
 
@@ -51,8 +53,10 @@ def _build_final_mux_cmd(
     out_mp4: Path,
     preset: str = "medium",
     crf: str = "17",
+    maxrate: str = "12M",
+    bufsize: str = "24M",
 ) -> list[str]:
-    """Builds the YouTube-spec H.264 BT.709 High Profile + 384k AAC final mux command."""
+    """Builds the YouTube-spec H.264 BT.709 High Profile + 12M VBV cap + 384k AAC final mux command."""
     return [
         "ffmpeg", "-y",
         "-i", str(visuals_only),
@@ -62,6 +66,8 @@ def _build_final_mux_cmd(
         "-map", "[aout]",
         *_YOUTUBE_MASTER_BASE_VIDEO_FLAGS,
         "-crf", crf,
+        "-maxrate", maxrate,
+        "-bufsize", bufsize,
         "-preset", preset,
         *YOUTUBE_MASTER_AUDIO_FLAGS,
         "-t", f"{render_sec:.2f}",
@@ -493,7 +499,7 @@ def render_fast_story_video(script_data: dict, out_mp4: Path) -> Path:
     audio_filter_graph = ";".join(filter_inputs)
 
     # Step 5: Final Composite (Visuals + Subtitles with bundled Anton font + Audio)
-    log_print("  🚀 Compositing final 1080x1920 YouTube-spec master (H.264 High@4.0 CRF 17 BT.709 + 384k AAC)...")
+    log_print("  🚀 Compositing final 1080x1920 YouTube-spec master (H.264 High@4.0 CRF 17 maxrate 12M BT.709 + 384k AAC)...")
     escaped_ass = str(ass_path.resolve()).replace(":", "\\:")
     escaped_fonts = str((PUBLIC_DIR / "fonts").resolve()).replace(":", "\\:")
     final_filter = f"[0:v]tpad=stop_mode=clone:stop_duration=0.22,ass=filename='{escaped_ass}':fontsdir='{escaped_fonts}'[vout];{audio_filter_graph}"

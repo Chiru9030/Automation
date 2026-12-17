@@ -555,7 +555,7 @@ class Gen2UpgradeTests(unittest.TestCase):
         self.assertIn("~/.cache/kokoro", wf_txt)
         self.assertIn("CF_API_TOKEN", wf_txt)
         runner_txt = (root / "story_runner.py").read_text(encoding="utf-8")
-        self.assertIn('PIPELINE_VERSION = "v3.1"', runner_txt)
+        self.assertIn('PIPELINE_VERSION = "v3.2"', runner_txt)
         agents_txt = (root / "AGENTS.md").read_text(encoding="utf-8")
         readme_txt = (root / "README.md").read_text(encoding="utf-8")
         self.assertIn("v3.1", agents_txt)
@@ -1253,6 +1253,8 @@ class Gen2UpgradeTests(unittest.TestCase):
         for token in (
             "-c:v libx264",
             "-crf 17",
+            "-maxrate 12M",
+            "-bufsize 24M",
             "-preset medium",
             "-profile:v high",
             "-level 4.0",
@@ -1768,6 +1770,101 @@ class Gen2UpgradeTests(unittest.TestCase):
                     sys.modules.pop(mod_name, None)
                 else:
                     sys.modules[mod_name] = prev
+
+    def test_broll_slice_window_blank_frame_rejection_and_depth3d_fallback(self) -> None:
+        from unittest import mock
+        from PIL import Image
+        from story_pipeline import strict_auditor_v2 as sa2
+        from story_pipeline import text_to_video_engine as t2v
+
+        # 1. Fade margin trimming on short/medium/long B-roll clips
+        for src_dur, target in ((6.0, 6.0), (10.5, 8.1), (14.0, 8.1), (30.0, 8.1)):
+            start_s, take_s = t2v._compute_broll_slice_window(src_dur, target)
+            self.assertGreaterEqual(start_s, 0.5, f"Expected >=0.5s lead-in skip for src_dur={src_dur}")
+            self.assertLessEqual(start_s + take_s, src_dur - 0.49, f"Expected tail margin for src_dur={src_dur}")
+            self.assertGreaterEqual(take_s, 2.0)
+
+        # 2. check_video_blank_frames catches pitch-black frame at end while start/mid are bright
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = pathlib.Path(tmp)
+            clip = tmp_dir / "broll_black_tail.mp4"
+            clip.write_bytes(b"0" * 40_000)
+
+            call_idx = {"n": 0}
+
+            def fake_ffmpeg_extract(cmd, **kwargs):
+                out_jpg = pathlib.Path(cmd[-1])
+                idx = call_idx["n"]
+                call_idx["n"] += 1
+                # First 4 samples bright grey (110); final sample pitch black (1)
+                val = 1 if idx >= 4 else 110
+                Image.new("RGB", (64, 64), (val, val, val)).save(out_jpg)
+                return mock.MagicMock(returncode=0)
+
+            with mock.patch.object(sa2.subprocess, "run", side_effect=fake_ffmpeg_extract):
+                ok_blank, reason = sa2.check_video_blank_frames(clip, duration=8.0)
+                self.assertFalse(ok_blank)
+                self.assertIn("Corrupted/blank frame", reason)
+
+            # 3. _audit_broll_clip_vision rejects blank-frame B-roll BEFORE calling remote Vision API
+            scene = {"beat_number": 2, "duration_in_frames": 240, "search_query": "roman telescope", "narration": "Deep sky survey."}
+            with mock.patch.object(t2v, "check_video_blank_frames", return_value=(False, "Corrupted/blank frame at t=7.68s (lum=1.0)")), \
+                 mock.patch.object(sa2, "audit_broll_frame_vision") as vis_mock:
+                self.assertFalse(t2v._audit_broll_clip_vision(clip, scene, "Wikimedia Video"))
+                vis_mock.assert_not_called()
+
+            # 4. _verify_ai_motion checks luminance on ALL frames, not just frames[0]
+            def fake_motion_extract(cmd, **kwargs):
+                pattern_path = pathlib.Path(cmd[-1])
+                d = pattern_path.parent
+                Image.new("RGB", (64, 64), (100, 100, 100)).save(d / "f01.jpg")
+                Image.new("RGB", (64, 64), (2, 2, 2)).save(d / "f02.jpg")
+                return mock.MagicMock(returncode=0)
+
+            with mock.patch.object(t2v, "_probe_duration", return_value=6.0), \
+                 mock.patch.object(t2v.subprocess, "run", side_effect=fake_motion_extract):
+                self.assertFalse(t2v._verify_ai_motion(clip, min_diff=2.0))
+
+            # 5. Stage 4 generate_scene_video falls back cleanly to Depth-3D parallax when B-roll fails
+            flux_img = tmp_dir / "scene_2_flux2.jpg"
+            Image.new("RGB", (128, 128), (90, 120, 160)).save(flux_img)
+            scene_out = tmp_dir / "scene_video_02.mp4"
+
+            def fake_depth3d(sc, img_p, out_p, dur, motion_boost=1.0):
+                out_p.write_bytes(b"mp4" * 20_000)
+                return True
+
+            with mock.patch.object(t2v, "_try_nasa_video", return_value=False), \
+                 mock.patch.object(t2v, "_try_wikimedia_video", return_value=False), \
+                 mock.patch.object(t2v, "_try_archive_video", return_value=False), \
+                 mock.patch.object(t2v, "_synthesize_depth_3d_parallax", side_effect=fake_depth3d) as d3d_mock, \
+                 mock.patch.object(t2v, "_verify_ai_motion", return_value=True):
+                res_path, mode = t2v.generate_scene_video(scene, scene_out, img_path=flux_img, prefer_ai_video=True)
+                self.assertEqual(res_path, scene_out)
+                self.assertEqual(mode, "parallax")
+                d3d_mock.assert_called_once()
+                self.assertEqual(t2v._SCENE_ENGINE_TAGS.get(2), "Depth-3D Parallax")
+
+    def test_master_bitrate_cap_and_version_v3_2(self) -> None:
+        from story_pipeline import fast_video_engine as fve
+
+        cmd = fve._build_final_mux_cmd(
+            visuals_only=pathlib.Path("vis.mp4"),
+            audio_inputs=["-i", "voice.mp3"],
+            filter_complex="[0:v]null[vout];[1:a]anull[aout]",
+            render_sec=30.0,
+            out_mp4=pathlib.Path("final.mp4"),
+        )
+        self.assertIn("-crf", cmd)
+        self.assertEqual(cmd[cmd.index("-crf") + 1], "17")
+        self.assertIn("-maxrate", cmd)
+        self.assertEqual(cmd[cmd.index("-maxrate") + 1], "12M")
+        self.assertIn("-bufsize", cmd)
+        self.assertEqual(cmd[cmd.index("-bufsize") + 1], "24M")
+        self.assertIn("-colorspace", cmd)
+        self.assertEqual(cmd[cmd.index("-colorspace") + 1], "bt709")
+        runner_txt = (pathlib.Path(__file__).resolve().parent.parent / "story_runner.py").read_text(encoding="utf-8")
+        self.assertIn('PIPELINE_VERSION = "v3.2"', runner_txt)
 
 
 if __name__ == "__main__":

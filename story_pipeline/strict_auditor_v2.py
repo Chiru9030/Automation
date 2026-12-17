@@ -19,6 +19,7 @@ import json
 import re
 import shutil
 import subprocess
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -340,6 +341,86 @@ def gate3_image_assets(images_map: dict, scenes: list, run_vision_audit: bool = 
     return True
 
 
+BLANK_FRAME_MIN_LUM = 4.0
+BLANK_FRAME_MAX_LUM = 251.0
+
+
+def check_frame_luminance(
+    frame_path: Path,
+    min_lum: float = BLANK_FRAME_MIN_LUM,
+    max_lum: float = BLANK_FRAME_MAX_LUM,
+) -> tuple[bool, float]:
+    """Checks an image frame against Gate7 luminance bounds; returns (ok, mean_lum)."""
+    if not PIL_AVAILABLE:
+        return True, -1.0
+    with Image.open(frame_path) as im:
+        lum = float(ImageStat.Stat(im.convert("L")).mean[0])
+    return (min_lum <= lum <= max_lum), lum
+
+
+def check_video_blank_frames(
+    video_path: Path,
+    duration: float | None = None,
+    min_lum: float = BLANK_FRAME_MIN_LUM,
+    max_lum: float = BLANK_FRAME_MAX_LUM,
+    sample_fractions: tuple[float, ...] = (0.03, 0.25, 0.50, 0.75, 0.96),
+) -> tuple[bool, str]:
+    """
+    Samples start, midpoint, and end frames (plus quarter points) of a clip and
+    runs Gate7's blank/corrupted-frame luminance bounds check before acceptance.
+    """
+    if not video_path.exists() or video_path.stat().st_size < 10_000:
+        return False, f"Missing or undersized video ({video_path.name})"
+    if not PIL_AVAILABLE:
+        return True, "PIL unavailable"
+
+    dur = float(duration or 0.0)
+    if dur <= 0.0:
+        try:
+            probe = json.loads(
+                subprocess.check_output(
+                    ["ffprobe", "-v", "quiet", "-print_format", "json", "-show_format", str(video_path)],
+                    timeout=10,
+                ).decode("utf-8")
+            )
+            dur = float(probe.get("format", {}).get("duration", 0.0))
+        except Exception as exc:
+            log_recoverable_error("strict_auditor_v2.blank_probe", exc)
+            dur = 0.0
+
+    if dur >= 0.4:
+        max_ts = max(0.1, dur - min(0.20, dur * 0.08))
+        min_ts = min(0.12, dur * 0.05)
+        raw_ts = [round(min(max_ts, max(min_ts, dur * frac)), 3) for frac in sample_fractions]
+        sample_ts = sorted(set(raw_ts))
+    else:
+        sample_ts = [0.0]
+
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_dir = Path(tmp)
+        try:
+            for idx, ts in enumerate(sample_ts):
+                fp = tmp_dir / f"s_{idx:02d}.jpg"
+                subprocess.run(
+                    [
+                        "ffmpeg", "-y", "-ss", f"{ts:.3f}", "-i", str(video_path),
+                        "-frames:v", "1", "-q:v", "2", str(fp),
+                    ],
+                    check=True,
+                    capture_output=True,
+                    timeout=15,
+                )
+                if not fp.exists():
+                    return False, f"Could not decode frame at t={ts:.2f}s"
+                ok, lum = check_frame_luminance(fp, min_lum=min_lum, max_lum=max_lum)
+                if not ok:
+                    return False, f"Corrupted/blank frame at t={ts:.2f}s (lum={lum:.1f})"
+            return True, "PASS"
+        except Exception as exc:
+            log_recoverable_error("strict_auditor_v2.check_video_blank_frames", exc)
+            return False, f"Blank-frame probe failed ({exc})"
+
+
 def audit_broll_frame_vision(
     frame_path: Path,
     expected_subject: str,
@@ -439,6 +520,11 @@ def gate4_video_clips(videos_map: dict, scenes: list, min_motion_diff: float | N
             )
             frames = sorted(tmp_frames_dir.glob("*.jpg"))
             if PIL_AVAILABLE and len(frames) >= 2:
+                for fp in frames:
+                    ok_lum, lum = check_frame_luminance(fp)
+                    if not ok_lum:
+                        failures.append(f"Scene {beat}: Corrupted/blank frame at {fp.name} (lum={lum:.1f})")
+                        break
                 with Image.open(frames[0]) as im0, Image.open(frames[-1]) as im_end, Image.open(frames[len(frames)//2]) as im_mid:
                     g0 = im0.convert("L")
                     gm = im_mid.convert("L")
@@ -646,10 +732,9 @@ def gate7_final_video(video_path: Path, expected_duration: float = 0.0, max_dura
             )
             frames = sorted(tmp_dir.glob("*.jpg"))
             for fp in frames:
-                with Image.open(fp) as im:
-                    lum = ImageStat.Stat(im.convert("L")).mean[0]
-                    if lum < 4.0 or lum > 251.0:
-                        raise AuditFailure("Gate7-Final", f"Corrupted/blank frame at {fp.name} (lum={lum:.1f})")
+                ok_lum, lum = check_frame_luminance(fp)
+                if not ok_lum:
+                    raise AuditFailure("Gate7-Final", f"Corrupted/blank frame at {fp.name} (lum={lum:.1f})")
         finally:
             shutil.rmtree(tmp_dir, ignore_errors=True)
 

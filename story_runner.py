@@ -176,7 +176,7 @@ def render_with_remotion(cmd: list, cwd: str, out_file: Path) -> bool:
     return False
 
 
-PIPELINE_VERSION = "v3.1"
+PIPELINE_VERSION = "v3.2"
 
 _BANNED_SHORTS_HASHTAGS = {"#viral", "#reels", "#fyp", "#trending", "#viralvideos"}
 
