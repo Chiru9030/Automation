@@ -6,10 +6,10 @@
     "Ensure natural punctuation without ellipsis pauses so edge-tts emits clean word boundaries.",
     "Every video_prompt must specify natural camera movement and grounded physical motion matching the actual scene image.",
     "Never extrapolate or invent unverified statistics or domain-alien disasters; cite ONLY exact facts from the headline.",
-    "Open Scene 1 with an immediate stakes-first discovery, paradox, or tension fact under 18 words (no slow throat-clearing).",
     "Every video_prompt must specify bold camera movement plus moving foreground elements (sparks, waves, debris).",
     "Avoid low-retention pacing/framing (16% retention, 8 views): hyQlpxeFtqs",
-    "Tighten opening hook & drop stagnant angle (55% retention): p39vRwuKf-s"
+    "Tighten opening hook & drop stagnant angle (55% retention): p39vRwuKf-s",
+    "Open Scene 1 with an immediate stakes-first discovery, paradox, or tension fact under 18 words (no slow throat-clearing)."
   ],
   "winning_patterns": [
     "Rotate scroll-stopping hooks: startling real discovery, hidden design flaw, counter-intuitive body/history fact, or extreme physics paradox.",
@@ -49,7 +49,7 @@
       "score": 8.0
     }
   ],
-  "updated_utc": "2026-12-18T02:54:23.515605+00:00",
+  "updated_utc": "2026-12-18T10:21:27.437311+00:00",
   "top_retention_hooks": [
     "Emulate high-retention Short (401% retention, 41 views): The Secret Behind fall into a bottomless pit that goes str",
     "Emulate high-retention Short (295% retention, 18 views): The immortal jellyfish that can live forever (Ep 30) #shor",
@@ -67,6 +67,28 @@
     "video_count": 25,
     "best_topic": "The Secret Behind fall into a bottomless pit that goes straight (Part 46) #shorts",
     "best_video_id": "H0CuXxPmjeo",
-    "updated_utc": "2026-12-18T02:50:32.569777+00:00"
-  }
+    "updated_utc": "2026-12-18T10:19:20.698361+00:00"
+  },
+  "ab_title_history": [
+    {
+      "episode": 89,
+      "video_id": "Um7vZghdpCg",
+      "title_a": "Redis breach exposes 8.4 MB from 26 databases (Ep 89) #shorts",
+      "title_b": "Can 8.4 megabytes leak millions of passwords (Ep 89) #shorts",
+      "views_at_swap": 1,
+      "channel_median": 2.0,
+      "swapped_utc": "2026-12-18T10:19:20.699068+00:00",
+      "verdict": "SWAPPED_TO_B"
+    },
+    {
+      "episode": 90,
+      "video_id": "OWFMc88uQ4M",
+      "title_a": "OSIRIS-APEX photographed Earth from deep space (Ep 90) #shorts",
+      "title_b": "Why does Earth look like a speck from millions of miles away (Ep 90) #shorts",
+      "views_at_swap": 1,
+      "channel_median": 2.0,
+      "swapped_utc": "2026-12-18T10:19:20.699068+00:00",
+      "verdict": "SWAPPED_TO_B"
+    }
+  ]
 }
