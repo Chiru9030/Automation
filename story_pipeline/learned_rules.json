@@ -7,9 +7,9 @@
     "Every video_prompt must specify natural camera movement and grounded physical motion matching the actual scene image.",
     "Never extrapolate or invent unverified statistics or domain-alien disasters; cite ONLY exact facts from the headline.",
     "Every video_prompt must specify bold camera movement plus moving foreground elements (sparks, waves, debris).",
-    "Open Scene 1 with an immediate stakes-first discovery, paradox, or tension fact under 18 words (no slow throat-clearing).",
     "Avoid low-retention pacing/framing (13% retention, 6 views): lakxkKaSB0Y",
-    "Tighten opening hook & drop stagnant angle (55% retention): p39vRwuKf-s"
+    "Tighten opening hook & drop stagnant angle (55% retention): p39vRwuKf-s",
+    "Open Scene 1 with an immediate stakes-first discovery, paradox, or tension fact under 18 words (no slow throat-clearing)."
   ],
   "winning_patterns": [
     "Rotate scroll-stopping hooks: startling real discovery, hidden design flaw, counter-intuitive body/history fact, or extreme physics paradox.",
@@ -49,7 +49,7 @@
       "score": 8.0
     }
   ],
-  "updated_utc": "2026-12-19T02:51:30.620822+00:00",
+  "updated_utc": "2026-12-19T04:26:03.264273+00:00",
   "top_retention_hooks": [
     "Emulate high-retention Short (401% retention, 41 views): The Secret Behind fall into a bottomless pit that goes str",
     "Emulate high-retention Short (295% retention, 18 views): The immortal jellyfish that can live forever (Ep 30) #shor",
@@ -67,7 +67,7 @@
     "video_count": 25,
     "best_topic": "The Secret Behind fall into a bottomless pit that goes straight (Part 46) #shorts",
     "best_video_id": "H0CuXxPmjeo",
-    "updated_utc": "2026-12-19T02:46:32.618998+00:00"
+    "updated_utc": "2026-12-19T04:18:52.757041+00:00"
   },
   "ab_title_history": [
     {
@@ -78,7 +78,9 @@
       "views_at_swap": 1,
       "channel_median": 2.0,
       "swapped_utc": "2026-12-18T10:19:20.699068+00:00",
-      "verdict": "SWAPPED_TO_B"
+      "verdict": "BELOW_MEDIAN",
+      "post_swap_views": 1,
+      "view_delta": 0
     },
     {
       "episode": 90,
