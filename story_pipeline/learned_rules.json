@@ -29,6 +29,11 @@
       "score": 8.05
     },
     {
+      "episode": 93,
+      "topic": "NASA tests cryogenic rocket fuel in space",
+      "score": 8.05
+    },
+    {
       "episode": 74,
       "topic": "China's Spacecraft just grabbed a piece of Earth's secret second moon",
       "score": 8.0
@@ -42,14 +47,9 @@
       "episode": 74,
       "topic": "The invisible sound waves superheating the solar wind",
       "score": 8.0
-    },
-    {
-      "episode": 76,
-      "topic": "How a tiny Intel 8087 chip solved logarithms",
-      "score": 8.0
     }
   ],
-  "updated_utc": "2026-12-19T01:19:16.128656+00:00",
+  "updated_utc": "2026-12-19T02:51:30.620822+00:00",
   "top_retention_hooks": [
     "Emulate high-retention Short (401% retention, 41 views): The Secret Behind fall into a bottomless pit that goes str",
     "Emulate high-retention Short (295% retention, 18 views): The immortal jellyfish that can live forever (Ep 30) #shor",
@@ -67,7 +67,7 @@
     "video_count": 25,
     "best_topic": "The Secret Behind fall into a bottomless pit that goes straight (Part 46) #shorts",
     "best_video_id": "H0CuXxPmjeo",
-    "updated_utc": "2026-12-19T01:19:16.128592+00:00"
+    "updated_utc": "2026-12-19T02:46:32.618998+00:00"
   },
   "ab_title_history": [
     {
