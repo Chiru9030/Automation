@@ -7,9 +7,9 @@
     "Every video_prompt must specify natural camera movement and grounded physical motion matching the actual scene image.",
     "Never extrapolate or invent unverified statistics or domain-alien disasters; cite ONLY exact facts from the headline.",
     "Every video_prompt must specify bold camera movement plus moving foreground elements (sparks, waves, debris).",
-    "Avoid low-retention pacing/framing (16% retention, 8 views): hyQlpxeFtqs",
-    "Tighten opening hook & drop stagnant angle (55% retention): p39vRwuKf-s",
-    "Open Scene 1 with an immediate stakes-first discovery, paradox, or tension fact under 18 words (no slow throat-clearing)."
+    "Open Scene 1 with an immediate stakes-first discovery, paradox, or tension fact under 18 words (no slow throat-clearing).",
+    "Avoid low-retention pacing/framing (13% retention, 6 views): lakxkKaSB0Y",
+    "Tighten opening hook & drop stagnant angle (55% retention): p39vRwuKf-s"
   ],
   "winning_patterns": [
     "Rotate scroll-stopping hooks: startling real discovery, hidden design flaw, counter-intuitive body/history fact, or extreme physics paradox.",
@@ -49,25 +49,25 @@
       "score": 8.0
     }
   ],
-  "updated_utc": "2026-12-18T10:21:27.437311+00:00",
+  "updated_utc": "2026-12-19T01:19:16.128656+00:00",
   "top_retention_hooks": [
     "Emulate high-retention Short (401% retention, 41 views): The Secret Behind fall into a bottomless pit that goes str",
     "Emulate high-retention Short (295% retention, 18 views): The immortal jellyfish that can live forever (Ep 30) #shor",
     "Emulate high-retention Short (160% retention, 32 views): What happens if an asteroid the size of a coin hit Earth a"
   ],
   "retention_anti_patterns": [
-    "Avoid low-retention pacing/framing (16% retention, 8 views): hyQlpxeFtqs",
+    "Avoid low-retention pacing/framing (13% retention, 6 views): lakxkKaSB0Y",
     "Tighten opening hook & drop stagnant angle (55% retention): p39vRwuKf-s",
     "Tighten opening hook & drop stagnant angle (40% retention): The Secret Behind your shadow suddenly stops following you"
   ],
   "analytics_summary": {
-    "avg_retention_pct": 94.1,
-    "avg_view_duration_sec": 45.0,
-    "total_views": 1523,
+    "avg_retention_pct": 92.6,
+    "avg_view_duration_sec": 44.0,
+    "total_views": 1468,
     "video_count": 25,
     "best_topic": "The Secret Behind fall into a bottomless pit that goes straight (Part 46) #shorts",
     "best_video_id": "H0CuXxPmjeo",
-    "updated_utc": "2026-12-18T10:19:20.698361+00:00"
+    "updated_utc": "2026-12-19T01:19:16.128592+00:00"
   },
   "ab_title_history": [
     {
