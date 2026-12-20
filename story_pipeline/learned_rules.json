@@ -7,9 +7,9 @@
     "Every video_prompt must specify natural camera movement and grounded physical motion matching the actual scene image.",
     "Never extrapolate or invent unverified statistics or domain-alien disasters; cite ONLY exact facts from the headline.",
     "Every video_prompt must specify bold camera movement plus moving foreground elements (sparks, waves, debris).",
+    "Open Scene 1 with an immediate stakes-first discovery, paradox, or tension fact under 18 words (no slow throat-clearing).",
     "Avoid low-retention pacing/framing (16% retention, 8 views): hyQlpxeFtqs",
-    "Tighten opening hook & drop stagnant angle (55% retention): p39vRwuKf-s",
-    "Open Scene 1 with an immediate stakes-first discovery, paradox, or tension fact under 18 words (no slow throat-clearing)."
+    "Tighten opening hook & drop stagnant angle (55% retention): p39vRwuKf-s"
   ],
   "winning_patterns": [
     "Rotate scroll-stopping hooks: startling real discovery, hidden design flaw, counter-intuitive body/history fact, or extreme physics paradox.",
@@ -49,7 +49,7 @@
       "score": 8.0
     }
   ],
-  "updated_utc": "2026-12-20T02:29:56.984053+00:00",
+  "updated_utc": "2026-12-20T07:18:47.902195+00:00",
   "top_retention_hooks": [
     "Emulate high-retention Short (401% retention, 41 views): The Secret Behind fall into a bottomless pit that goes str",
     "Emulate high-retention Short (295% retention, 18 views): The immortal jellyfish that can live forever (Ep 30) #shor",
@@ -67,7 +67,7 @@
     "video_count": 25,
     "best_topic": "The Secret Behind fall into a bottomless pit that goes straight (Part 46) #shorts",
     "best_video_id": "H0CuXxPmjeo",
-    "updated_utc": "2026-12-20T02:28:37.921437+00:00"
+    "updated_utc": "2026-12-20T07:18:47.230348+00:00"
   },
   "ab_title_history": [
     {
@@ -102,6 +102,16 @@
       "views_at_swap": 1,
       "channel_median": 2.0,
       "swapped_utc": "2026-12-20T02:28:37.922139+00:00",
+      "verdict": "SWAPPED_TO_B"
+    },
+    {
+      "episode": 93,
+      "video_id": "por0T4MvVLY",
+      "title_a": "NASA tests rocket fuel colder than space itself (Ep 93) #shorts",
+      "title_b": "Can rocket fuel survive the trip to Mars without boiling away (Ep 93) #shorts",
+      "views_at_swap": 1,
+      "channel_median": 2.0,
+      "swapped_utc": "2026-12-20T07:18:47.231453+00:00",
       "verdict": "SWAPPED_TO_B"
     }
   ]
