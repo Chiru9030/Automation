@@ -49,7 +49,7 @@
       "score": 8.0
     }
   ],
-  "updated_utc": "2026-12-20T10:23:37.468957+00:00",
+  "updated_utc": "2026-12-21T02:46:38.468180+00:00",
   "top_retention_hooks": [
     "Emulate high-retention Short (401% retention, 41 views): The Secret Behind fall into a bottomless pit that goes str",
     "Emulate high-retention Short (295% retention, 18 views): The immortal jellyfish that can live forever (Ep 30) #shor",
@@ -61,13 +61,13 @@
     "Tighten opening hook & drop stagnant angle (40% retention): The Secret Behind your shadow suddenly stops following you"
   ],
   "analytics_summary": {
-    "avg_retention_pct": 93.0,
-    "avg_view_duration_sec": 44.2,
-    "total_views": 1467,
+    "avg_retention_pct": 99.7,
+    "avg_view_duration_sec": 45.2,
+    "total_views": 1462,
     "video_count": 25,
     "best_topic": "The Secret Behind fall into a bottomless pit that goes straight (Part 46) #shorts",
     "best_video_id": "H0CuXxPmjeo",
-    "updated_utc": "2026-12-20T10:18:45.745625+00:00"
+    "updated_utc": "2026-12-21T02:46:37.674759+00:00"
   },
   "ab_title_history": [
     {
@@ -102,7 +102,9 @@
       "views_at_swap": 1,
       "channel_median": 2.0,
       "swapped_utc": "2026-12-20T02:28:37.922139+00:00",
-      "verdict": "SWAPPED_TO_B"
+      "verdict": "BELOW_MEDIAN",
+      "post_swap_views": 1,
+      "view_delta": 0
     },
     {
       "episode": 93,
@@ -112,6 +114,16 @@
       "views_at_swap": 1,
       "channel_median": 2.0,
       "swapped_utc": "2026-12-20T07:18:47.231453+00:00",
+      "verdict": "SWAPPED_TO_B"
+    },
+    {
+      "episode": 95,
+      "video_id": "7eJesvZALgs",
+      "title_a": "NASA beams quantum data through clouds (Ep 95) #shorts",
+      "title_b": "Can lasers carry qubits through air (Ep 95) #shorts",
+      "views_at_swap": 0,
+      "channel_median": 1.5,
+      "swapped_utc": "2026-12-21T02:46:37.675762+00:00",
       "verdict": "SWAPPED_TO_B"
     }
   ]

@@ -4,7 +4,7 @@
   "youtube_daily_quota_limit": 10000,
   "youtube_daily_max_uploads_cap": 10,
   "youtube_uploads_today": 1,
-  "youtube_units_today": 1651,
+  "youtube_units_today": 1702,
   "youtube_quota_exhausted_today": false,
   "monthly_youtube_uploads": 23,
   "monthly_episodes_rendered": 31,
@@ -16,5 +16,5 @@
     "flow_monthly_extra_credits": 1000,
     "cadence_target": "Every ~4h (at least every 5h), max valid daily quota"
   },
-  "last_updated_utc": "2026-12-20T10:23:40.786837+00:00"
+  "last_updated_utc": "2026-12-21T02:46:38.467244+00:00"
 }
