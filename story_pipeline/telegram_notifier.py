@@ -11,8 +11,10 @@ import html
 import os
 import re
 import subprocess
+import time
 import traceback
 from pathlib import Path
+from typing import Any, Callable
 from dotenv import load_dotenv
 
 load_dotenv()
@@ -342,6 +344,42 @@ def get_telegram_creds() -> tuple[str | None, str | None]:
     return bot_token, chat_id
 
 
+_TELEGRAM_RETRY_DELAYS: tuple[float, float, float] = (1.0, 3.0, 6.0)
+
+
+def _post_telegram_with_retry(
+    request_fn: Callable[[], Any],
+    op_name: str,
+    delays: tuple[float, ...] = _TELEGRAM_RETRY_DELAYS,
+) -> Any:
+    """Executes a Telegram HTTP request with 3-attempt retry & exponential backoff (1s, 3s, 6s) on socket/timeout resets."""
+    import requests
+
+    retryable = (
+        requests.exceptions.ConnectionError,
+        requests.exceptions.Timeout,
+        ConnectionResetError,
+        TimeoutError,
+    )
+    total_retries = len(delays)
+    last_exc: Exception | None = None
+    for attempt in range(total_retries + 1):
+        try:
+            return request_fn()
+        except retryable as exc:
+            last_exc = exc
+            if attempt >= total_retries:
+                break
+            delay = delays[attempt]
+            log_print(
+                f"⚠️ Telegram {op_name} transient socket/timeout error "
+                f"(attempt {attempt + 1}/{total_retries + 1}): {exc}. Retrying in {delay:.0f}s..."
+            )
+            time.sleep(delay)
+    if last_exc is not None:
+        raise last_exc
+
+
 def send_telegram_message(text: str, parse_mode: str | None = "HTML", reply_markup: dict | None = None) -> bool:
     """Sends a text message to your mobile Telegram chat with automatic HTML-to-plain fallback."""
     bot_token, chat_id = get_telegram_creds()
@@ -363,7 +401,7 @@ def send_telegram_message(text: str, parse_mode: str | None = "HTML", reply_mark
         if reply_markup:
             payload["reply_markup"] = reply_markup
 
-        res = requests.post(url, json=payload, timeout=20)
+        res = _post_telegram_with_retry(lambda: requests.post(url, json=payload, timeout=20), "sendMessage")
         if res.status_code == 200:
             log_print("✅ Telegram notification delivered successfully!")
             return True
@@ -373,7 +411,10 @@ def send_telegram_message(text: str, parse_mode: str | None = "HTML", reply_mark
                 log_print("🔄 Retrying Telegram message in plain text format...")
                 payload.pop("parse_mode", None)
                 payload["text"] = _strip_html_tags(text)
-                res2 = requests.post(url, json=payload, timeout=20)
+                res2 = _post_telegram_with_retry(
+                    lambda: requests.post(url, json=payload, timeout=20),
+                    "sendMessage(plain)",
+                )
                 if res2.status_code == 200:
                     log_print("✅ Telegram notification delivered (plain text fallback)!")
                     return True
@@ -439,15 +480,18 @@ def send_telegram_photo(
             data["reply_markup"] = json.dumps(reply_markup)
 
         with open(photo_path, "rb") as pf:
-            res = requests.post(url, data=data, files={"photo": pf}, timeout=60)
+            def _send_photo():
+                pf.seek(0)
+                return requests.post(url, data=data, files={"photo": pf}, timeout=60)
+
+            res = _post_telegram_with_retry(_send_photo, "sendPhoto")
             if res.status_code == 200:
                 log_print("✅ Telegram thumbnail preview delivered successfully!")
                 return True
             log_print(f"⚠️ Telegram photo upload error ({res.status_code}): {res.text}")
             data.pop("parse_mode", None)
             data["caption"] = _strip_html_tags(caption)[:1000]
-            pf.seek(0)
-            res2 = requests.post(url, data=data, files={"photo": pf}, timeout=60)
+            res2 = _post_telegram_with_retry(_send_photo, "sendPhoto(plain)")
             if res2.status_code == 200:
                 log_print("✅ Telegram thumbnail preview delivered (plain text fallback)!")
                 return True
@@ -507,8 +551,11 @@ def send_telegram_video(
             data["reply_markup"] = json.dumps(reply_markup)
 
         with open(actual_upload_path, "rb") as vf:
-            files = {"video": vf}
-            res = requests.post(url, data=data, files=files, timeout=180)
+            def _send_video():
+                vf.seek(0)
+                return requests.post(url, data=data, files={"video": vf}, timeout=180)
+
+            res = _post_telegram_with_retry(_send_video, "sendVideo")
             if res.status_code == 200:
                 log_print("✅ Telegram video preview + logging report delivered successfully!")
                 return True
@@ -517,8 +564,7 @@ def send_telegram_video(
                 # Try fallback without HTML parse_mode
                 data.pop("parse_mode", None)
                 data["caption"] = _strip_html_tags(caption)[:1000]
-                vf.seek(0)
-                res2 = requests.post(url, data=data, files={"video": vf}, timeout=180)
+                res2 = _post_telegram_with_retry(_send_video, "sendVideo(plain)")
                 if res2.status_code == 200:
                     log_print("✅ Telegram video preview delivered (plain text fallback)!")
                     return True

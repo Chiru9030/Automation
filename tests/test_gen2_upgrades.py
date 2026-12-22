@@ -555,7 +555,7 @@ class Gen2UpgradeTests(unittest.TestCase):
         self.assertIn("~/.cache/kokoro", wf_txt)
         self.assertIn("CF_API_TOKEN", wf_txt)
         runner_txt = (root / "story_runner.py").read_text(encoding="utf-8")
-        self.assertIn('PIPELINE_VERSION = "v3.3"', runner_txt)
+        self.assertIn('PIPELINE_VERSION = "v3.4"', runner_txt)
         agents_txt = (root / "AGENTS.md").read_text(encoding="utf-8")
         readme_txt = (root / "README.md").read_text(encoding="utf-8")
         self.assertIn("v3.1", agents_txt)
@@ -1410,7 +1410,7 @@ class Gen2UpgradeTests(unittest.TestCase):
         worker_txt = (root / "cloudflare_cron" / "worker.js").read_text(encoding="utf-8")
         wf_txt = (root / ".github" / "workflows" / "story_pipeline.yml").read_text(encoding="utf-8")
 
-        self.assertIn('crons = ["17 2,8,14,20 * * *"]', toml_txt)
+        self.assertIn('crons = ["17 2,14 * * *"]', toml_txt)
         self.assertIn('GITHUB_WORKFLOW = "story_pipeline.yml"', toml_txt)
         self.assertIn("/dispatches", worker_txt)
         self.assertIn("env.GH_PAT", worker_txt)
@@ -1886,7 +1886,7 @@ class Gen2UpgradeTests(unittest.TestCase):
         self.assertIn("-colorspace", cmd)
         self.assertEqual(cmd[cmd.index("-colorspace") + 1], "bt709")
         runner_txt = (pathlib.Path(__file__).resolve().parent.parent / "story_runner.py").read_text(encoding="utf-8")
-        self.assertIn('PIPELINE_VERSION = "v3.3"', runner_txt)
+        self.assertIn('PIPELINE_VERSION = "v3.4"', runner_txt)
 
     def test_v3_3_flux2_collision_auto_recovers_without_reference(self) -> None:
         from io import BytesIO
@@ -2098,6 +2098,58 @@ class Gen2UpgradeTests(unittest.TestCase):
                 st.EPISODE_SCORES_FILE = orig_scores
                 st.LEARNED_RULES_FILE = orig_rules
                 qp.QUOTA_STATE_FILE = orig_quota
+
+    def test_v3_4_telegram_retry_backoff_on_connection_reset(self) -> None:
+        from unittest import mock
+        import requests
+        from story_pipeline import telegram_notifier as tn
+
+        ok_resp = mock.MagicMock(status_code=200, text="ok")
+
+        # 1. send_telegram_message recovers on attempt 2 after ConnectionResetError(104) with 1s backoff
+        with mock.patch.dict("os.environ", {"TELEGRAM_BOT_TOKEN": "tok", "TELEGRAM_CHAT_ID": "chat"}), \
+             mock.patch("requests.post", side_effect=[ConnectionResetError(104, "Connection reset by peer"), ok_resp]) as post_mock, \
+             mock.patch("story_pipeline.telegram_notifier.time.sleep") as sleep_mock:
+            ok = tn.send_telegram_message("<b>Ep 98 Live</b>")
+        self.assertTrue(ok)
+        self.assertEqual(post_mock.call_count, 2)
+        sleep_mock.assert_called_once_with(1.0)
+
+        # 2. Exhausting all retries sleeps 1s, 3s, 6s before failing cleanly (False)
+        retry_errors = [
+            requests.exceptions.ConnectionError("Connection reset by peer"),
+            requests.exceptions.Timeout("Read timed out"),
+            ConnectionResetError(104, "Connection reset by peer"),
+            requests.exceptions.ConnectionError("Still unreachable"),
+        ]
+        with mock.patch.dict("os.environ", {"TELEGRAM_BOT_TOKEN": "tok", "TELEGRAM_CHAT_ID": "chat"}), \
+             mock.patch("requests.post", side_effect=retry_errors) as fail_mock, \
+             mock.patch("story_pipeline.telegram_notifier.time.sleep") as sleep_fail:
+            ok_exhausted = tn.send_telegram_message("<b>Exhausted</b>")
+        self.assertFalse(ok_exhausted)
+        self.assertEqual(fail_mock.call_count, 4)
+        self.assertEqual([c.args[0] for c in sleep_fail.call_args_list], [1.0, 3.0, 6.0])
+
+        # 3. send_telegram_photo rewinds multipart stream cleanly on retry after ConnectionResetError(104)
+        with tempfile.TemporaryDirectory() as tmp:
+            thumb = pathlib.Path(tmp) / "thumb.jpg"
+            thumb.write_bytes(b"JPEGDATA12345")
+            seen_bytes: list[bytes] = []
+
+            def _photo_post(url, data=None, files=None, timeout=60):
+                body = files["photo"].read()
+                seen_bytes.append(body)
+                if len(seen_bytes) == 1:
+                    raise ConnectionResetError(104, "Connection reset by peer")
+                return ok_resp
+
+            with mock.patch.dict("os.environ", {"TELEGRAM_BOT_TOKEN": "tok", "TELEGRAM_CHAT_ID": "chat"}), \
+                 mock.patch("requests.post", side_effect=_photo_post), \
+                 mock.patch("story_pipeline.telegram_notifier.time.sleep") as sleep_photo:
+                ok_photo = tn.send_telegram_photo(thumb, "<b>Thumb</b>")
+            self.assertTrue(ok_photo)
+            self.assertEqual(seen_bytes, [b"JPEGDATA12345", b"JPEGDATA12345"])
+            sleep_photo.assert_called_once_with(1.0)
 
 
 if __name__ == "__main__":
