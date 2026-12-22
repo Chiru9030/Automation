@@ -14,6 +14,7 @@ from __future__ import annotations
 import datetime
 import json
 import math
+import os
 import re
 import statistics
 from pathlib import Path
@@ -585,6 +586,7 @@ def optimize_ab_titles_24h(
     min_age_hours: float = 24.0,
     max_age_hours: float = 48.0,
     max_swaps: int = 2,
+    min_median_views: float | None = None,
 ) -> list[dict[str, Any]]:
     """
     24–48h automated A/B Title Optimizer:
@@ -696,7 +698,21 @@ def optimize_ab_titles_24h(
                 h_rec["view_delta"] = gain
                 h_rec["verdict"] = verdict
 
-    for cand in candidates:
+    if min_median_views is None:
+        raw_min_median = (os.getenv("AB_TITLE_MIN_MEDIAN_VIEWS") or "25").strip()
+        try:
+            min_median_views = max(0.0, float(raw_min_median))
+        except ValueError as exc_min:
+            log_recoverable_error("self_trainer.ab_min_median_parse", exc_min)
+            min_median_views = 25.0
+
+    if candidates and channel_median < min_median_views:
+        log_print(
+            f"ℹ️ [A/B Title Optimizer] Skipping Title B swaps: channel_median={channel_median:.1f} "
+            f"< minimum floor {min_median_views:.0f} (AB_TITLE_MIN_MEDIAN_VIEWS guard)."
+        )
+
+    for cand in (candidates if channel_median >= min_median_views else []):
         if len(swaps_done) >= max_swaps:
             break
         vid = str(cand.get("youtube_video_id") or "")

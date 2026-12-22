@@ -555,7 +555,7 @@ class Gen2UpgradeTests(unittest.TestCase):
         self.assertIn("~/.cache/kokoro", wf_txt)
         self.assertIn("CF_API_TOKEN", wf_txt)
         runner_txt = (root / "story_runner.py").read_text(encoding="utf-8")
-        self.assertIn('PIPELINE_VERSION = "v3.2"', runner_txt)
+        self.assertIn('PIPELINE_VERSION = "v3.3"', runner_txt)
         agents_txt = (root / "AGENTS.md").read_text(encoding="utf-8")
         readme_txt = (root / "README.md").read_text(encoding="utf-8")
         self.assertIn("v3.1", agents_txt)
@@ -1451,27 +1451,41 @@ class Gen2UpgradeTests(unittest.TestCase):
         import os
         import urllib.error
         from unittest import mock
-        from PIL import Image
+        from PIL import Image, ImageDraw
         from story_pipeline import hd_image_engine as hde
 
-        buf = BytesIO()
-        Image.effect_noise((1024, 1024), 48.0).convert("RGB").save(buf, format="JPEG", quality=95)
-        img_bytes = buf.getvalue()
+        def _make_textured_jpeg(mode: str) -> bytes:
+            im = Image.new("RGB", (576, 1024), (20, 30, 50))
+            draw = ImageDraw.Draw(im)
+            if mode == "h":
+                for y in range(0, 1024, 64):
+                    draw.rectangle([0, y, 576, y + 32], fill=(220, 180, 60))
+            else:
+                for x in range(0, 576, 48):
+                    draw.rectangle([x, 0, x + 24, 1024], fill=(60, 200, 230))
+            buf = BytesIO()
+            im.save(buf, format="JPEG", quality=95)
+            return buf.getvalue()
+
+        img_bytes_1 = _make_textured_jpeg("h")
+        img_bytes_2 = _make_textured_jpeg("v")
 
         calls: list[dict] = []
-
-        class _FakeResp:
-            headers = {"Content-Type": "image/jpeg"}
-            def read(self) -> bytes:
-                return img_bytes
-            def __enter__(self):
-                return self
-            def __exit__(self, *args):
-                return False
 
         def _fake_urlopen_flux2(req, timeout=45, context=None):
             ct = req.get_header("Content-type") or ""
             calls.append({"url": req.full_url, "ct": ct, "body": req.data})
+            payload = img_bytes_1 if len(calls) == 1 else img_bytes_2
+
+            class _FakeResp:
+                headers = {"Content-Type": "image/jpeg"}
+                def read(self) -> bytes:
+                    return payload
+                def __enter__(self):
+                    return self
+                def __exit__(self, *args):
+                    return False
+
             return _FakeResp()
 
         orig_active = hde._CF_FLUX_ACTIVE
@@ -1505,7 +1519,15 @@ class Gen2UpgradeTests(unittest.TestCase):
                     tried_models.append(req.full_url.rsplit("/", 1)[-1])
                     if "flux-1-schnell" not in req.full_url:
                         raise urllib.error.HTTPError(req.full_url, 400, "Model error", {}, None)
-                    return _FakeResp()
+                    class _OkResp:
+                        headers = {"Content-Type": "image/jpeg"}
+                        def read(self) -> bytes:
+                            return img_bytes_2
+                        def __enter__(self):
+                            return self
+                        def __exit__(self, *args):
+                            return False
+                    return _OkResp()
 
                 fb_out = tmp_path / "fallback.jpg"
                 with mock.patch.dict(os.environ, {"CF_ACCOUNT_ID": "acc1", "CF_API_TOKEN": "tok1"}), \
@@ -1864,7 +1886,218 @@ class Gen2UpgradeTests(unittest.TestCase):
         self.assertIn("-colorspace", cmd)
         self.assertEqual(cmd[cmd.index("-colorspace") + 1], "bt709")
         runner_txt = (pathlib.Path(__file__).resolve().parent.parent / "story_runner.py").read_text(encoding="utf-8")
-        self.assertIn('PIPELINE_VERSION = "v3.2"', runner_txt)
+        self.assertIn('PIPELINE_VERSION = "v3.3"', runner_txt)
+
+    def test_v3_3_flux2_collision_auto_recovers_without_reference(self) -> None:
+        from io import BytesIO
+        import os
+        from unittest import mock
+        from PIL import Image, ImageDraw
+        from story_pipeline import hd_image_engine as hde
+        from story_pipeline.strict_pipeline_auditor import audit_visual_assets
+
+        def _make_distinct_jpeg(variant: str) -> bytes:
+            im = Image.new("RGB", (576, 1024), (15, 25, 45))
+            draw = ImageDraw.Draw(im)
+            if variant == "scene1":
+                for y in range(0, 1024, 64):
+                    c = (min(255, 180 + (y // 16)), max(40, 220 - (y // 8)), 60 + (y // 32))
+                    draw.rectangle([0, y, 576, y + 32], fill=c)
+            else:
+                for x in range(0, 576, 48):
+                    c = (40 + (x // 16), min(255, 160 + (x // 8)), max(80, 240 - (x // 8)))
+                    draw.rectangle([x, 0, x + 24, 1024], fill=c)
+            noise = Image.effect_noise((576, 1024), 45.0).convert("RGB")
+            rich = Image.blend(im, noise, 0.25)
+            buf = BytesIO()
+            rich.save(buf, format="JPEG", quality=95)
+            return buf.getvalue()
+
+        scene1_bytes = _make_distinct_jpeg("scene1")
+        scene2_fresh_bytes = _make_distinct_jpeg("scene2")
+        calls: list[dict] = []
+
+        def _colliding_urlopen(req, timeout=45, context=None):
+            ct = req.get_header("Content-type") or ""
+            body = req.data or b""
+            calls.append({"url": req.full_url, "ct": ct, "body": body})
+            # First Beat #2 attempt (with input_image_0) collides visually with Scene 1;
+            # Retry without input_image_0 receives distinct visual framing & composition.
+            if b'name="input_image_0"' in body:
+                payload = scene1_bytes
+            elif len(calls) == 1:
+                payload = scene1_bytes
+            else:
+                payload = scene2_fresh_bytes
+
+            class _Resp:
+                headers = {"Content-Type": "image/jpeg"}
+                def read(self) -> bytes:
+                    return payload
+                def __enter__(self):
+                    return self
+                def __exit__(self, *args):
+                    return False
+
+            return _Resp()
+
+        orig_active = hde._CF_FLUX_ACTIVE
+        orig_pub_dir = hde.PUBLIC_IMAGES_DIR
+        try:
+            hde._CF_FLUX_ACTIVE = True
+            with tempfile.TemporaryDirectory() as tmp:
+                public_dir = pathlib.Path(tmp)
+                images_dir = public_dir / "images"
+                images_dir.mkdir(parents=True, exist_ok=True)
+                hde.PUBLIC_IMAGES_DIR = images_dir
+                beats = [
+                    {"scene_number": 1, "beat_number": 1, "visual_prompt": "Dark server rack corridor", "narration": "Opening hook 100."},
+                    {"scene_number": 2, "beat_number": 2, "visual_prompt": "Glowing copper cooling pipe", "narration": "Coolant races past nodes."},
+                ]
+                with mock.patch.dict(os.environ, {"CF_ACCOUNT_ID": "acc1", "CF_API_TOKEN": "tok1"}), \
+                     mock.patch("urllib.request.urlopen", side_effect=_colliding_urlopen), \
+                     mock.patch("story_pipeline.strict_pipeline_auditor.audit_single_visual_asset", return_value={"quality": "1080x1920", "clarity": 42.0}):
+                    hde.generate_all_beat_images(beats, episode_num=97)
+
+                self.assertEqual(len(calls), 3)
+                self.assertIn(b'name="input_image_0"', calls[1]["body"])
+                self.assertNotIn(b'name="input_image_0"', calls[2]["body"])
+                self.assertIn(b"wide establishing shot", calls[2]["body"])
+                self.assertIn(b"distinct composition from previous scene", calls[2]["body"])
+                self.assertTrue(audit_visual_assets(beats, public_dir))
+        finally:
+            hde._CF_FLUX_ACTIVE = orig_active
+            hde.PUBLIC_IMAGES_DIR = orig_pub_dir
+
+    def test_v3_3_weekly_compilation_lazy_oauth_decoding(self) -> None:
+        import base64
+        import os
+        import subprocess
+        import sys
+        import textwrap
+
+        wf_path = pathlib.Path(__file__).resolve().parent.parent / ".github" / "workflows" / "weekly_compilation.yml"
+        wf_txt = wf_path.read_text(encoding="utf-8")
+        self.assertNotIn("base64.b64decode(yt_raw).decode", wf_txt)
+        self.assertIn("except json.JSONDecodeError:", wf_txt)
+
+        start = wf_txt.index("python3 - <<'PY'") + len("python3 - <<'PY'\n")
+        end = wf_txt.index("\n          PY\n", start)
+        py_snippet = textwrap.dedent(wf_txt[start:end])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = pathlib.Path(tmp)
+            raw_secret = json.dumps({"token": "tok_raw", "refresh_token": "1//ref_raw"})
+            res_raw = subprocess.run(
+                [sys.executable, "-c", py_snippet],
+                cwd=tmp_dir,
+                env={**os.environ, "YOUTUBE_TOKENS_SECRET": raw_secret},
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            self.assertIn("Configured YouTube OAuth JSON", res_raw.stdout)
+            self.assertEqual(json.loads((tmp_dir / "youtube_tokens.json").read_text(encoding="utf-8"))["token"], "tok_raw")
+
+            (tmp_dir / "youtube_tokens.json").unlink()
+            unpadded_b64 = base64.b64encode(json.dumps({"token": "tok_b64", "refresh_token": "1//ref_b64"}).encode()).decode().rstrip("=")
+            res_b64 = subprocess.run(
+                [sys.executable, "-c", py_snippet],
+                cwd=tmp_dir,
+                env={**os.environ, "YOUTUBE_TOKENS_SECRET": f"  {unpadded_b64[:12]}\n{unpadded_b64[12:]}  "},
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            self.assertIn("Configured YouTube OAuth JSON", res_b64.stdout)
+            self.assertEqual(json.loads((tmp_dir / "youtube_tokens.json").read_text(encoding="utf-8"))["token"], "tok_b64")
+
+            (tmp_dir / "youtube_tokens.json").unlink()
+            res_bad = subprocess.run(
+                [sys.executable, "-c", py_snippet],
+                cwd=tmp_dir,
+                env={**os.environ, "YOUTUBE_TOKENS_SECRET": "not-json-not-valid-base64!!!"},
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            self.assertIn("Could not decode YOUTUBE_TOKENS", res_bad.stdout)
+            self.assertFalse((tmp_dir / "youtube_tokens.json").exists())
+
+    def test_v3_3_ab_title_swap_respects_min_median_guard(self) -> None:
+        import datetime
+        import os
+        import sys
+        import types
+        from unittest import mock
+        from story_pipeline import quota_planner as qp
+        from story_pipeline import self_trainer as st
+
+        now = datetime.datetime.now(datetime.timezone.utc)
+        t_30h = (now - datetime.timedelta(hours=30)).isoformat()
+        t_72h = (now - datetime.timedelta(hours=72)).isoformat()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = pathlib.Path(tmp)
+            orig_scores = st.EPISODE_SCORES_FILE
+            orig_rules = st.LEARNED_RULES_FILE
+            orig_quota = qp.QUOTA_STATE_FILE
+            st.EPISODE_SCORES_FILE = tmp_path / "episode_scores.jsonl"
+            st.LEARNED_RULES_FILE = tmp_path / "learned_rules.json"
+            qp.QUOTA_STATE_FILE = tmp_path / "quota_state.json"
+
+            try:
+                tok_file = tmp_path / "youtube_tokens.json"
+                tok_file.write_text('{"token": "ok"}', encoding="utf-8")
+                rows = [
+                    {"episode": 90, "topic": "T1", "youtube_video_id": "v1", "published_at_utc": t_72h, "title_a": "A1 #shorts", "title_b": "B1 #shorts", "ab_swapped": False},
+                    {"episode": 91, "topic": "T2", "youtube_video_id": "v2", "published_at_utc": t_72h, "title_a": "A2 #shorts", "title_b": "B2 #shorts", "ab_swapped": False},
+                    {"episode": 96, "topic": "T3", "youtube_video_id": "v_low", "published_at_utc": t_30h, "title_a": "Title A (Ep 96) #shorts", "title_b": "Better Title B (Ep 96) #shorts", "ab_swapped": False},
+                ]
+                st.EPISODE_SCORES_FILE.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+
+                creds_mod = types.ModuleType("google.oauth2.credentials")
+                creds_mod.Credentials = mock.MagicMock()
+                creds_mod.Credentials.from_authorized_user_file.return_value = mock.MagicMock(
+                    scopes=["https://www.googleapis.com/auth/youtube.upload", "https://www.googleapis.com/auth/youtube.force-ssl"]
+                )
+
+                fake_yt = mock.MagicMock()
+                fake_yt.videos.return_value.list.return_value.execute.return_value = {
+                    "items": [
+                        {"id": "v1", "snippet": {"title": "A1 #shorts", "categoryId": "28"}, "statistics": {"viewCount": "1"}},
+                        {"id": "v2", "snippet": {"title": "A2 #shorts", "categoryId": "28"}, "statistics": {"viewCount": "2"}},
+                        {"id": "v_low", "snippet": {"title": "Title A (Ep 96) #shorts", "categoryId": "28"}, "statistics": {"viewCount": "0"}},
+                    ]
+                }
+                disc_mod = types.ModuleType("googleapiclient.discovery")
+                disc_mod.build = mock.MagicMock(return_value=fake_yt)
+
+                stubs = {
+                    "google": types.ModuleType("google"),
+                    "google.oauth2": types.ModuleType("google.oauth2"),
+                    "google.oauth2.credentials": creds_mod,
+                    "googleapiclient": types.ModuleType("googleapiclient"),
+                    "googleapiclient.discovery": disc_mod,
+                }
+                # Default floor (25): median of [1, 2, 0] is 1.0 < 25 -> must NOT swap or burn 50 units
+                with mock.patch.dict(sys.modules, stubs):
+                    swaps = st.optimize_ab_titles_24h(token_path=tok_file)
+                self.assertEqual(swaps, [])
+                fake_yt.videos.return_value.update.assert_not_called()
+                self.assertEqual(qp.load_quota_state()["youtube_units_today"], 1)
+
+                # Explicit env override AB_TITLE_MIN_MEDIAN_VIEWS=1 allows swap when median=1.0 >= 1
+                with mock.patch.dict(os.environ, {"AB_TITLE_MIN_MEDIAN_VIEWS": "1"}), \
+                     mock.patch.dict(sys.modules, stubs):
+                    swaps_low_thresh = st.optimize_ab_titles_24h(token_path=tok_file)
+                self.assertEqual(len(swaps_low_thresh), 1)
+                self.assertEqual(swaps_low_thresh[0]["video_id"], "v_low")
+                fake_yt.videos.return_value.update.assert_called_once()
+            finally:
+                st.EPISODE_SCORES_FILE = orig_scores
+                st.LEARNED_RULES_FILE = orig_rules
+                qp.QUOTA_STATE_FILE = orig_quota
 
 
 if __name__ == "__main__":

@@ -56,17 +56,23 @@ jobs:
           YOUTUBE_TOKENS_SECRET: ${{ secrets.YOUTUBE_TOKENS }}
         run: |
           python3 - <<'PY'
-          import base64, json, os
+          import base64, binascii, json, os
           from pathlib import Path
           yt_raw = (os.getenv("YOUTUBE_TOKENS_SECRET") or "").strip()
           if yt_raw:
+              if len(yt_raw) >= 2 and yt_raw[0] == yt_raw[-1] and yt_raw[0] in ("'", '"') and not yt_raw.startswith('{"'):
+                  yt_raw = yt_raw[1:-1].strip()
               parsed = None
-              for cand in (yt_raw, base64.b64decode(yt_raw).decode("utf-8", errors="ignore").strip()):
+              try:
+                  parsed = json.loads(yt_raw)
+              except json.JSONDecodeError:
+                  b64_compact = "".join(yt_raw.split())
+                  padded = b64_compact + ("=" * ((4 - len(b64_compact) % 4) % 4))
                   try:
-                      parsed = json.loads(cand)
-                      break
-                  except Exception:
-                      pass
+                      dec = base64.b64decode(padded).decode("utf-8", errors="ignore").strip()
+                      parsed = json.loads(dec)
+                  except (binascii.Error, ValueError, json.JSONDecodeError) as exc:
+                      print(f"⚠️ Could not decode YOUTUBE_TOKENS secret cleanly: {exc}")
               if isinstance(parsed, dict):
                   Path("youtube_tokens.json").write_text(json.dumps(parsed), encoding="utf-8")
                   print("✅ Configured YouTube OAuth JSON for weekly compilation")

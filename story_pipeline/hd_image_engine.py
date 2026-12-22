@@ -1288,6 +1288,123 @@ def _process_single_scene_image(
     return beat
 
 
+_DISTINCT_FRAMING_DIRECTIVES: tuple[str, ...] = (
+    "wide establishing shot, different camera angle and environment, distinct composition from previous scene",
+    "dramatic low-angle contrasting perspective in a fresh setting, distinct composition from previous scene",
+)
+
+
+def _compute_file_dhash(img_path: Path) -> int | None:
+    """Computes perceptual 64-bit dHash matching strict_pipeline_auditor.audit_visual_assets."""
+    if Image is None or not img_path.exists():
+        return None
+    try:
+        from story_pipeline.strict_pipeline_auditor import compute_dhash
+
+        with Image.open(img_path) as im:
+            return compute_dhash(im)
+    except Exception as exc:
+        log_recoverable_error("hd_image_engine.compute_dhash", exc)
+        return None
+
+
+def _find_colliding_beat(
+    candidate_dhash: int | None,
+    seen_dhashes: dict[int, int],
+    threshold: int = 6,
+) -> tuple[int, int] | None:
+    """Returns (prev_beat_num, hamming_distance) if candidate_dhash collides below threshold."""
+    if candidate_dhash is None or not seen_dhashes:
+        return None
+    from story_pipeline.strict_pipeline_auditor import hamming_distance
+
+    # Check Beat #1 first for deterministic diagnostics, then remaining prior beats
+    ordered = sorted(seen_dhashes.items(), key=lambda kv: (0 if kv[0] == 1 else 1, kv[0]))
+    for prev_b, prev_hash in ordered:
+        dist = hamming_distance(candidate_dhash, prev_hash)
+        if dist < threshold:
+            return prev_b, dist
+    return None
+
+
+def _beat_with_distinct_framing(beat: dict, directive: str) -> dict:
+    """Returns a beat copy injecting a distinct shot framing directive into visual/video prompts."""
+    updated = dict(beat)
+    for field in ("visual_prompt", "video_prompt"):
+        existing = str(updated.get(field) or "").strip()
+        if existing and directive not in existing:
+            updated[field] = f"{existing}, {directive}"
+    if not updated.get("visual_prompt") and not updated.get("video_prompt"):
+        base = f"{updated.get('title', 'Action')}, {updated.get('narration', '')}".strip(", ")
+        updated["visual_prompt"] = f"{base}, {directive}" if base else directive
+    return updated
+
+
+def _preload_seen_dhashes(
+    beats: list[dict],
+    episode_num: int,
+    target_set: set[int] | None,
+) -> dict[int, int]:
+    """Preloads dHashes for non-targeted existing beats so targeted retries avoid collisions with kept scenes."""
+    seen: dict[int, int] = {}
+    if not target_set:
+        return seen
+    for b in beats:
+        b_num = int(b.get("scene_number") or b.get("beat_number", 0))
+        if b_num and b_num not in target_set:
+            p = PUBLIC_IMAGES_DIR / f"ep_{episode_num}_scene_{b_num}.jpg"
+            dh = _compute_file_dhash(p)
+            if dh is not None:
+                seen[b_num] = dh
+    return seen
+
+
+def _regenerate_if_dhash_collides(
+    res_beat: dict,
+    episode_num: int,
+    retry_round: int,
+    seen_dhashes: dict[int, int],
+    threshold: int = 6,
+) -> dict:
+    """Regenerates Beat #2-#5 without Scene1Ref if its dHash is within `threshold` of Beat #1 or prior beats."""
+    sc_num = int(res_beat.get("scene_number") or res_beat.get("beat_number", 0))
+    out_file = PUBLIC_IMAGES_DIR / f"ep_{episode_num}_scene_{sc_num}.jpg"
+    cand_dhash = _compute_file_dhash(out_file)
+    collision = _find_colliding_beat(cand_dhash, seen_dhashes, threshold=threshold)
+
+    current_beat = res_beat
+    if collision is not None and sc_num != 1:
+        for attempt_idx, directive in enumerate(_DISTINCT_FRAMING_DIRECTIVES, start=1):
+            colliding_b, dist = collision
+            log_print(
+                f"⚠️ [Image Engine] Scene #{sc_num} too visually close to Beat #{colliding_b} "
+                f"(Hamming distance {dist} < {threshold}) — regenerating without input_image_0 "
+                f"(attempt {attempt_idx}/{len(_DISTINCT_FRAMING_DIRECTIVES)})..."
+            )
+            out_file.unlink(missing_ok=True)
+            retry_input = _beat_with_distinct_framing(current_beat, directive)
+            regen = _process_single_scene_image(
+                retry_input,
+                episode_num,
+                retry_round=max(retry_round, 0) + attempt_idx,
+                reference_image_path=None,
+            )
+            for k in ("image_url", "image_source", "image_caption"):
+                if k in regen:
+                    current_beat[k] = regen[k]
+            cand_dhash = _compute_file_dhash(out_file)
+            collision = _find_colliding_beat(cand_dhash, seen_dhashes, threshold=threshold)
+            if collision is None:
+                log_print(
+                    f"✅ [Image Engine] Scene #{sc_num} collision resolved cleanly via plain text-to-image (distinct framing)."
+                )
+                break
+
+    if cand_dhash is not None:
+        seen_dhashes[sc_num] = cand_dhash
+    return current_beat
+
+
 def generate_all_beat_images(
     beats: list[dict],
     episode_num: int,
@@ -1316,6 +1433,8 @@ def generate_all_beat_images(
     else:
         log_print(f"\n🎨 [Image Engine] Batch-generating {len(beats_to_run)} rapid-cut scene visuals...")
 
+    seen_dhashes = _preload_seen_dhashes(beats, episode_num, target_set)
+
     # Generate Scene 1 first so FLUX.2 multi-reference keeps strict visual continuity across Scenes 2-5
     scene1_ref_path = PUBLIC_IMAGES_DIR / f"ep_{episode_num}_scene_1.jpg"
     remaining_beats: list[dict] = []
@@ -1323,6 +1442,9 @@ def generate_all_beat_images(
         b_num = int(beat.get("scene_number") or beat.get("beat_number", 0))
         if b_num == 1:
             res1 = _process_single_scene_image(beat, episode_num, retry_round, reference_image_path=None)
+            dh1 = _compute_file_dhash(scene1_ref_path)
+            if dh1 is not None:
+                seen_dhashes[1] = dh1
             log_print(f"  ✅ Scene 1/{len(beats)} visual ready -> {res1['image_url']}")
         else:
             remaining_beats.append(beat)
@@ -1338,6 +1460,7 @@ def generate_all_beat_images(
 
             for future in concurrent.futures.as_completed(futures):
                 res_beat = future.result()
+                res_beat = _regenerate_if_dhash_collides(res_beat, episode_num, retry_round, seen_dhashes, threshold=6)
                 sc_num = res_beat.get("scene_number") or res_beat.get("beat_number")
                 log_print(f"  ✅ Scene {sc_num}/{len(beats)} visual ready -> {res_beat['image_url']}")
 
