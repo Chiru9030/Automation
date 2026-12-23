@@ -34,6 +34,11 @@
       "score": 8.05
     },
     {
+      "episode": 100,
+      "topic": "How a tiny microchip triggers emergency spacewalks",
+      "score": 8.05
+    },
+    {
       "episode": 74,
       "topic": "China's Spacecraft just grabbed a piece of Earth's secret second moon",
       "score": 8.0
@@ -42,14 +47,9 @@
       "episode": 74,
       "topic": "Claude found a new dwarf planet candidate in public telescope data",
       "score": 8.0
-    },
-    {
-      "episode": 74,
-      "topic": "The invisible sound waves superheating the solar wind",
-      "score": 8.0
     }
   ],
-  "updated_utc": "2026-12-23T03:49:52.432293+00:00",
+  "updated_utc": "2026-12-23T04:25:07.028335+00:00",
   "top_retention_hooks": [
     "Emulate high-retention Short (401% retention, 41 views): The Secret Behind fall into a bottomless pit that goes str",
     "Emulate high-retention Short (171% retention, 3 views): How measles erased immune memory for years [Science Paradox]",
@@ -67,7 +67,7 @@
     "video_count": 25,
     "best_topic": "The Secret Behind fall into a bottomless pit that goes straight (Part 46) #shorts",
     "best_video_id": "H0CuXxPmjeo",
-    "updated_utc": "2026-12-23T03:44:16.116261+00:00"
+    "updated_utc": "2026-12-23T04:18:45.662270+00:00"
   },
   "ab_title_history": [
     {
