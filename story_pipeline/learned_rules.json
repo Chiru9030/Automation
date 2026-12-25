@@ -8,14 +8,14 @@
     "Never extrapolate or invent unverified statistics or domain-alien disasters; cite ONLY exact facts from the headline.",
     "Every video_prompt must specify bold camera movement plus moving foreground elements (sparks, waves, debris).",
     "Open Scene 1 with an immediate stakes-first discovery, paradox, or tension fact under 18 words (no slow throat-clearing).",
-    "Avoid low-retention pacing/framing (0% retention, 2 views): MdJKnVcYVUY",
+    "Avoid low-retention pacing/framing (0% retention, 2 views): The Secret Behind accidentally swallow a black hole the si",
     "Tighten opening hook & drop stagnant angle (55% retention): What happens to your body if you spend 100 days in abso (E"
   ],
   "winning_patterns": [
     "Rotate scroll-stopping hooks: startling real discovery, hidden design flaw, counter-intuitive body/history fact, or extreme physics paradox.",
     "Pair specific optical lens framing (24mm anamorphic, 35mm macro, 10mm ultra-wide) with kinetic motion verbs.",
-    "Emulate high-retention Short (401% retention, 41 views): The Secret Behind fall into a bottomless pit that goes str",
-    "Emulate high-retention Short (171% retention, 3 views): How measles erased immune memory for years [Science Paradox]"
+    "Emulate high-retention Short (2077% retention, 5 views): NASA flew spacecraft for decades on one tank of fuel [Science Paradox]",
+    "Emulate high-retention Short (401% retention, 41 views): The Secret Behind fall into a bottomless pit that goes str"
   ],
   "best_episodes": [
     {
@@ -49,25 +49,25 @@
       "score": 8.0
     }
   ],
-  "updated_utc": "2026-12-24T16:18:20.652988+00:00",
+  "updated_utc": "2026-12-25T03:34:40.193294+00:00",
   "top_retention_hooks": [
+    "Emulate high-retention Short (2077% retention, 5 views): NASA flew spacecraft for decades on one tank of fuel [Science Paradox]",
     "Emulate high-retention Short (401% retention, 41 views): The Secret Behind fall into a bottomless pit that goes str",
-    "Emulate high-retention Short (171% retention, 3 views): How measles erased immune memory for years [Science Paradox]",
-    "Emulate high-retention Short (163% retention, 10 views): What happens if the Earth suddenly stops spinning for o (E"
+    "Emulate high-retention Short (171% retention, 3 views): How measles erased immune memory for years [Science Paradox]"
   ],
   "retention_anti_patterns": [
-    "Avoid low-retention pacing/framing (0% retention, 2 views): MdJKnVcYVUY",
+    "Avoid low-retention pacing/framing (0% retention, 2 views): The Secret Behind accidentally swallow a black hole the si",
     "Tighten opening hook & drop stagnant angle (55% retention): What happens to your body if you spend 100 days in abso (E",
     "Tighten opening hook & drop stagnant angle (40% retention): The Secret Behind your shadow suddenly stops following you"
   ],
   "analytics_summary": {
-    "avg_retention_pct": 86.3,
-    "avg_view_duration_sec": 31.3,
-    "total_views": 336,
+    "avg_retention_pct": 173.3,
+    "avg_view_duration_sec": 60.4,
+    "total_views": 326,
     "video_count": 25,
-    "best_topic": "The Secret Behind fall into a bottomless pit that goes straight (Part 46) #shorts",
-    "best_video_id": "H0CuXxPmjeo",
-    "updated_utc": "2026-12-24T16:18:20.652906+00:00"
+    "best_topic": "NASA flew spacecraft for decades on one tank of fuel",
+    "best_video_id": "oz2g-OlxN-I",
+    "updated_utc": "2026-12-25T03:29:51.225076+00:00"
   },
   "ab_title_history": [
     {
