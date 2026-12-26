@@ -49,11 +49,11 @@
       "score": 8.0
     }
   ],
-  "updated_utc": "2026-12-25T04:18:42.884950+00:00",
+  "updated_utc": "2026-12-26T03:34:04.716330+00:00",
   "top_retention_hooks": [
     "Emulate high-retention Short (2077% retention, 5 views): NASA flew spacecraft for decades on one tank of fuel [Science Paradox]",
     "Emulate high-retention Short (401% retention, 41 views): The Secret Behind fall into a bottomless pit that goes str",
-    "Emulate high-retention Short (171% retention, 3 views): How measles erased immune memory for years [Science Paradox]"
+    "Emulate high-retention Short (240% retention, 31 views): Rare footage captures fault line splitting open in Japan [Science Paradox]"
   ],
   "retention_anti_patterns": [
     "Avoid low-retention pacing/framing (0% retention, 2 views): The Secret Behind accidentally swallow a black hole the si",
@@ -61,13 +61,13 @@
     "Tighten opening hook & drop stagnant angle (40% retention): The Secret Behind your shadow suddenly stops following you"
   ],
   "analytics_summary": {
-    "avg_retention_pct": 173.3,
-    "avg_view_duration_sec": 60.4,
-    "total_views": 326,
+    "avg_retention_pct": 175.9,
+    "avg_view_duration_sec": 61.0,
+    "total_views": 345,
     "video_count": 25,
     "best_topic": "NASA flew spacecraft for decades on one tank of fuel",
     "best_video_id": "oz2g-OlxN-I",
-    "updated_utc": "2026-12-25T04:18:42.884806+00:00"
+    "updated_utc": "2026-12-26T03:29:22.270946+00:00"
   },
   "ab_title_history": [
     {
