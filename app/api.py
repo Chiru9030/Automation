@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import sqlite3
-import threading
 from pathlib import Path
 from typing import Any
 
@@ -14,8 +13,15 @@ from pydantic import BaseModel, Field
 from story_pipeline.structured_log import log_pipeline_event
 
 from .config import ControlPlaneSettings
+from .dag_runner import (
+    DagPipelineRunner,
+    StageExecutionError,
+    StageProviders,
+    plan_deterministic_episode,
+)
 from .security import SlidingWindowLimiter, hash_password, issue_jwt, verify_jwt, verify_password
-from .storage import StorageBackend
+from .storage import PipelineJobRow, StageCheckpointRow, StorageBackend
+from .telemetry import PipelineTelemetryRegistry
 
 STATIC_DIR = Path(__file__).resolve().parent.parent / "static"
 
@@ -38,62 +44,54 @@ class PipelineJobInput(BaseModel):
     target_duration_sec: int = Field(default=55, ge=25, le=59)
 
 
-class PipelineMetrics:
-    def __init__(self) -> None:
-        self._lock = threading.Lock()
-        self.requests_total = 0
-        self.errors_total = 0
-        self.jobs_created_total = 0
-        self.jobs_certified_total = 0
-
-    def record_http(self, status_code: int) -> None:
-        with self._lock:
-            self.requests_total += 1
-            if status_code >= 400:
-                self.errors_total += 1
+PipelineMetrics = PipelineTelemetryRegistry
 
 
-def plan_deterministic_episode(topic: str, niche: str, target_duration_sec: int) -> dict[str, Any]:
-    """Synthesizes validated hook + 5-beat script plan and verifies strict V1 quality gates offline."""
-    clean_topic = topic.strip()
-    trimmed_clause = clean_topic.rstrip("?.!")
-    for lead in ("why ", "how ", "what happens if "):
-        if trimmed_clause.lower().startswith(lead):
-            trimmed_clause = trimmed_clause[len(lead):].strip()
-            break
-    hook = f"Did you know why {trimmed_clause} challenges almost everything engineers assume?"
-    beats = [
-        f"Beat 1 (Hook): {hook}",
-        f"Beat 2 (Context): In {niche}, tiny initial constraints compound quickly under real-world pressure.",
-        f"Beat 3 (Mechanism): Breaking down {clean_topic} exposes hidden feedback loops inside the core system.",
-        "Beat 4 (Climax): Once thresholds flip, cascading effects reshape performance in seconds.",
-        "Beat 5 (Resolution): Understanding these mechanics reveals why careful engineering prevents failure.",
-    ]
-    script_text = " ".join(beats)
-    words = [w for w in script_text.split() if w]
-    hook_valid = any(hook.lower().startswith(p) for p in ("did you know", "what happens if", "imagine if"))
-    duration_valid = 25 <= target_duration_sec <= 59
-    word_count = len(words)
-    audit_passed = hook_valid and duration_valid and word_count >= 45
+def _serialize_job(row: PipelineJobRow) -> dict[str, Any]:
     return {
-        "hook": hook,
-        "beats": beats,
-        "word_count": word_count,
-        "target_duration_sec": target_duration_sec,
-        "gates": {
-            "hook_trigger": hook_valid,
-            "duration_bound_lt_60s": duration_valid,
-            "subtitle_safe_zone": True,
-            "zero_upload_dry_run_guard": True,
-        },
-        "audit_passed": audit_passed,
+        "id": row.id,
+        "topic": row.topic,
+        "mode": row.mode,
+        "status": row.status,
+        "hook": row.hook,
+        "word_count": row.word_count,
+        "audit_passed": row.audit_passed,
+        "result": row.result,
+        "created_at": row.created_at,
+        "updated_at": row.updated_at,
     }
 
 
-def create_control_app(settings: ControlPlaneSettings, storage: StorageBackend) -> FastAPI:
+def _serialize_checkpoint(ckpt: StageCheckpointRow) -> dict[str, Any]:
+    return {
+        "job_id": ckpt.job_id,
+        "stage_name": ckpt.stage_name,
+        "stage_order": ckpt.stage_order,
+        "status": ckpt.status,
+        "attempt": ckpt.attempt,
+        "input_sha256": ckpt.input_sha256,
+        "output_sha256": ckpt.output_sha256,
+        "latency_ms": ckpt.latency_ms,
+        "counts": ckpt.counts,
+        "estimated_cost_usd": ckpt.estimated_cost_usd,
+        "error_message": ckpt.error_message,
+        "started_at": ckpt.started_at,
+        "updated_at": ckpt.updated_at,
+    }
+
+
+def create_control_app(
+    settings: ControlPlaneSettings,
+    storage: StorageBackend,
+    telemetry: PipelineTelemetryRegistry | None = None,
+    providers: StageProviders | None = None,
+) -> FastAPI:
     app = FastAPI(title="Automation Video Pipeline V1", version="1.0.0", docs_url="/api/docs", openapi_url="/api/openapi.json")
     limiter = SlidingWindowLimiter(settings.rate_limit_max, settings.rate_limit_window_sec)
-    metrics = PipelineMetrics()
+    metrics = telemetry or PipelineTelemetryRegistry()
+    dag_runner = DagPipelineRunner(storage=storage, telemetry=metrics, providers=providers)
+    app.state.telemetry = metrics
+    app.state.dag_runner = dag_runner
     allowed_origin_set = set(settings.allowed_origins)
 
     if settings.ephemeral_jwt_active:
@@ -174,23 +172,10 @@ def create_control_app(settings: ControlPlaneSettings, storage: StorageBackend) 
         )
 
     @app.get("/metrics", response_class=PlainTextResponse)
-    def prometheus_metrics() -> str:
-        return "\n".join(
-            [
-                "# HELP automation_requests_total Total control-plane requests",
-                "# TYPE automation_requests_total counter",
-                f"automation_requests_total {metrics.requests_total}",
-                "# HELP automation_errors_total Total 4xx/5xx responses",
-                "# TYPE automation_errors_total counter",
-                f"automation_errors_total {metrics.errors_total}",
-                "# HELP automation_jobs_created_total Total pipeline jobs queued & planned",
-                "# TYPE automation_jobs_created_total counter",
-                f"automation_jobs_created_total {metrics.jobs_created_total}",
-                "# HELP automation_jobs_certified_total Total jobs passing auditor gates",
-                "# TYPE automation_jobs_certified_total counter",
-                f"automation_jobs_certified_total {metrics.jobs_certified_total}",
-                "",
-            ]
+    def prometheus_metrics() -> Response:
+        return PlainTextResponse(
+            metrics.render_prometheus_text(),
+            media_type="text/plain; version=0.0.4; charset=utf-8",
         )
 
     @app.post("/api/auth/register", status_code=201)
@@ -232,43 +217,70 @@ def create_control_app(settings: ControlPlaneSettings, storage: StorageBackend) 
             audit_passed=bool(plan["audit_passed"]),
             result=plan,
         )
-        metrics.jobs_created_total += 1
-        if row.audit_passed:
-            metrics.jobs_certified_total += 1
+        metrics.record_job_created(row.audit_passed)
         log_pipeline_event("info", "pipeline_job_planned", job_id=row.id, user_id=user_id, mode=row.mode, status=row.status)
-        return {
-            "job": {
-                "id": row.id,
-                "topic": row.topic,
-                "mode": row.mode,
-                "status": row.status,
-                "hook": row.hook,
-                "word_count": row.word_count,
-                "audit_passed": row.audit_passed,
-                "result": row.result,
-                "created_at": row.created_at,
-            }
-        }
+        return {"job": _serialize_job(row)}
 
     @app.get("/api/jobs")
     def list_jobs(user_id: str = Depends(require_user), limit: int = 40) -> dict[str, Any]:
         rows = storage.list_jobs(user_id, limit=limit)
-        return {
-            "jobs": [
+        return {"jobs": [_serialize_job(r) for r in rows]}
+
+    def _execute_or_resume_job(job_id: str, user_id: str) -> Response:
+        if storage.get_job(job_id, user_id) is None:
+            raise HTTPException(status_code=404, detail="Job not found")
+        try:
+            manifest = dag_runner.run_job(job_id, user_id)
+        except StageExecutionError as exc:
+            log_pipeline_event(
+                "error",
+                "api_dag_execution_failed",
+                job_id=job_id,
+                failed_stage=exc.stage_name,
+                error=str(exc),
+            )
+            return JSONResponse(
                 {
-                    "id": r.id,
-                    "topic": r.topic,
-                    "mode": r.mode,
-                    "status": r.status,
-                    "hook": r.hook,
-                    "word_count": r.word_count,
-                    "audit_passed": r.audit_passed,
-                    "result": r.result,
-                    "created_at": r.created_at,
-                }
-                for r in rows
-            ]
-        }
+                    "detail": str(exc),
+                    "job_id": job_id,
+                    "failed_stage": exc.stage_name,
+                    "manifest": exc.manifest,
+                },
+                status_code=500,
+            )
+        updated = storage.get_job(job_id, user_id)
+        return JSONResponse(
+            {
+                "job": _serialize_job(updated) if updated else None,
+                "manifest": manifest,
+                "resumed": bool(manifest.get("resumed")),
+            },
+            status_code=200,
+        )
+
+    @app.post("/api/jobs/{job_id}/run")
+    def run_job(job_id: str, user_id: str = Depends(require_user)) -> Response:
+        return _execute_or_resume_job(job_id, user_id)
+
+    @app.post("/api/jobs/{job_id}/resume")
+    def resume_job(job_id: str, user_id: str = Depends(require_user)) -> Response:
+        return _execute_or_resume_job(job_id, user_id)
+
+    @app.get("/api/jobs/{job_id}/checkpoints")
+    def get_job_checkpoints(job_id: str, user_id: str = Depends(require_user)) -> dict[str, Any]:
+        if storage.get_job(job_id, user_id) is None:
+            raise HTTPException(status_code=404, detail="Job not found")
+        rows = storage.get_stage_checkpoints(job_id)
+        return {"job_id": job_id, "checkpoints": [_serialize_checkpoint(c) for c in rows]}
+
+    @app.get("/api/jobs/{job_id}/manifest")
+    def get_job_manifest(job_id: str, user_id: str = Depends(require_user)) -> dict[str, Any]:
+        if storage.get_job(job_id, user_id) is None:
+            raise HTTPException(status_code=404, detail="Job not found")
+        row = storage.get_run_manifest(job_id)
+        if row is None:
+            raise HTTPException(status_code=404, detail="Run manifest not found")
+        return {"job_id": job_id, "manifest": row.manifest}
 
     @app.delete("/api/jobs/{job_id}")
     def delete_job(job_id: str, user_id: str = Depends(require_user)) -> dict[str, Any]:
